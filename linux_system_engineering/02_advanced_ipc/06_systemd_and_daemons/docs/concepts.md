@@ -3,21 +3,21 @@
 This chapter covers the fundamentals of Daemons in Linux, the steps to manually detach a process from a terminal, how to handle initialization signals, and how logging works using the `syslog` facility, as well as the modern `systemd` approach. For detailed theory and API usage, refer to the specific topics linked below.
 
 ## 1. Daemons Overview
-A daemon is a long-running background process that is not attached to a controlling terminal. It typically starts at system boot and runs until the system shuts down, handling system-wide tasks like network requests or hardware events.
+A traditional daemon is a background service process detached from its original controlling terminal. Services may start at boot or on demand, run with ordinary user privileges, and stop independently of system shutdown.
 👉 **Deep Dive:** [Daemon Basics and Creation](01_daemon_creation.md)
-- Covers the specific sequence of system calls (`fork()`, `setsid()`, `umask()`, `chdir()`, `close()`) required to properly convert a standard process into a daemon (as detailed in TLPI Chapter 37).
+- Covers traditional daemonization calls (`fork()`, `setsid()`, `umask()`, `chdir()`, descriptor handling), their API contracts, and which steps are policy choices rather than universal requirements.
 
 ## 2. Reinitializing Daemons (SIGHUP)
-Daemons need a way to reload their configuration without terminating, as stopping a daemon might disrupt active services. By convention, daemons catch the `SIGHUP` signal to re-read configuration files and reopen log files.
+Some daemons define `SIGHUP` as a request to reload configuration or reopen files. This is an application convention, not a guaranteed signal meaning. Neither example implements reload; both handle SIGTERM for cooperative shutdown.
 👉 **Deep Dive:** [Signal Handling in Daemons](02_daemon_signals.md)
-- Explains how to set up safe signal handlers for `SIGHUP` (reinitialize) and `SIGTERM` (graceful shutdown).
+- Explains safe signal notification, inherited masks, application-specific `SIGHUP` semantics and cooperative `SIGTERM` shutdown.
 
 ## 3. Logging Messages using syslog
-Since daemons lack a controlling terminal, they cannot print error messages or general information to `stdout` or `stderr`. The standard solution in C is the `syslog` facility, which provides a centralized logging mechanism.
+A daemon can use `stdout` and `stderr` when those descriptors have useful destinations. The traditional example redirects them to `/dev/null` and uses the `syslog` API; the foreground systemd example keeps them for terminal output or journal capture.
 👉 **Deep Dive:** [The syslog API](03_syslog_api.md)
 - Details the usage of `openlog()`, `syslog()`, and `closelog()`, along with understanding priority levels (e.g., `LOG_ERR`, `LOG_INFO`) and facilities.
 
 ## 4. Modern Daemons with Systemd
-Modern Linux distributions use `systemd` to manage services. This significantly simplifies daemon creation because `systemd` can automatically handle backgrounding, logging, and restarting, allowing developers to write simpler foreground applications.
+Many modern Linux distributions use `systemd` to manage services. This significantly simplifies daemon creation because `systemd` can automatically handle backgrounding, logging, and restarting, allowing developers to write simpler foreground applications.
 👉 **Deep Dive:** [Systemd Services](04_systemd_services.md)
-- Explains how to write a `.service` file, the difference between `Type=simple` and `Type=forking`, and how standard output is automatically directed to `systemd-journald`.
+- Explains how to write a `.service` file, the differences among `Type=simple`, `Type=exec`, `Type=forking`, and `Type=notify`, and explicit journal output configuration in the sample unit.

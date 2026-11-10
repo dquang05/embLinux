@@ -1,0 +1,19 @@
+[Unit]
+Description=Educational foreground heartbeat service
+
+[Service]
+# Illustrative deployment path; study/verify without installing this unit.
+Type=exec
+ExecStart=/opt/embLinux/bin/02_systemd_service
+DynamicUser=yes
+NoNewPrivileges=yes
+WorkingDirectory=/
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=5s
+KillMode=control-group
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
