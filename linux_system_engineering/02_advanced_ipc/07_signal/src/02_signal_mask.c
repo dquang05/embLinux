@@ -1,91 +1,87 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <errno.h>
+#include <inttypes.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include <signal.h>
-#include <errno.h>
 
-/**
- * @brief Handler đơn giản cho SIGINT
- */
-void sigint_handler(int sig) {
-    (void)sig; /* Tránh warning unused parameter */
-    /* KHÔNG NÊN dùng printf trong handler thực tế, 
-       nhưng ở đây dùng để minh họa rõ ràng hành vi */
-    const char msg[] = "\n[HANDLER] Received SIGINT! Note how this only prints once even if you pressed Ctrl-C multiple times while blocked.\n";
-    write(STDOUT_FILENO, msg, sizeof(msg) - 1);
+static void sigint_handler(int sig)
+{
+    int saved_errno = errno;
+    (void)sig;
+    /* Async-signal-safe, best-effort output: no stdio and no retry loop.
+     * A slow stdout can still block; this is not a production logging path. */
+    const char msg[] = "\n[HANDLER] Received SIGINT! Repeated blocked instances coalesce.\n";
+    (void)write(STDOUT_FILENO, msg, sizeof(msg) - 1);
+    errno = saved_errno;
 }
 
-/**
- * @brief In ra các signal đang pending
- */
-void print_pending_signals(void) {
-    sigset_t pending_set;
-    if (sigpending(&pending_set) == -1) {
-        perror("sigpending");
-        return;
-    }
-
-    if (sigismember(&pending_set, SIGINT)) {
-        printf("[MAIN] SIGINT is currently PENDING (waiting to be delivered).\n");
-    } else {
-        printf("[MAIN] No SIGINT pending.\n");
-    }
+static int print_pending_signals(void)
+{
+    sigset_t pending;
+    if (sigpending(&pending) == -1)
+        return -1;
+    int member = sigismember(&pending, SIGINT);
+    if (member == -1)
+        return -1;
+    puts(member ? "[MAIN] SIGINT is PENDING." : "[MAIN] No SIGINT pending.");
+    return 0;
 }
 
-int main(void) {
-    struct sigaction sa;
-    sigset_t block_set, old_set;
-
-    /* 1. Thiết lập handler cho SIGINT */
+int main(void)
+{
+    struct sigaction sa = {0};
+    sigset_t block_set, launch_mask, phase_mask;
+    if (sigemptyset(&block_set) == -1 ||
+        sigaddset(&block_set, SIGINT) == -1 ||
+        sigprocmask(SIG_BLOCK, &block_set, &launch_mask) == -1) {
+        perror("save launch mask and block SIGINT");
+        return EXIT_FAILURE;
+    }
     sa.sa_handler = sigint_handler;
-    sa.sa_flags = 0;
-    if (sigemptyset(&sa.sa_mask) == -1) {
-        perror("sigemptyset");
-        exit(EXIT_FAILURE);
+    if (sigemptyset(&sa.sa_mask) == -1 ||
+        sigaction(SIGINT, &sa, NULL) == -1 ||
+        sigprocmask(SIG_UNBLOCK, &block_set, NULL) == -1) {
+        perror("establish initial unblocked SIGINT");
+        return EXIT_FAILURE;
     }
-    if (sigaction(SIGINT, &sa, NULL) == -1) {
-        perror("sigaction");
-        exit(EXIT_FAILURE);
-    }
-
-    /* 2. Tạo một signal set chỉ chứa SIGINT */
-    if (sigemptyset(&block_set) == -1 || sigaddset(&block_set, SIGINT) == -1) {
-        perror("sigset ops");
-        exit(EXIT_FAILURE);
-    }
-
-    printf("My PID is %d\n", getpid());
-    printf("1. Normal state: press Ctrl-C to trigger handler.\n");
+    if (setvbuf(stdout, NULL, _IOLBF, 0) != 0)
+        return EXIT_FAILURE;
+    printf("My PID is %jd\n", (intmax_t)getpid());
+    puts("1. Demonstration starts with SIGINT explicitly UNBLOCKED.");
     sleep(3);
 
-    /* 3. Block SIGINT */
-    printf("\n2. Blocking SIGINT...\n");
-    if (sigprocmask(SIG_BLOCK, &block_set, &old_set) == -1) {
-        perror("sigprocmask SIG_BLOCK");
-        exit(EXIT_FAILURE);
+    if (sigprocmask(SIG_BLOCK, &block_set, &phase_mask) == -1) {
+        perror("block SIGINT");
+        return EXIT_FAILURE;
     }
-
-    printf("SIGINT is now BLOCKED. Press Ctrl-C multiple times (e.g. 5 times).\n");
-    printf("Notice that the program does NOT terminate and handler is NOT called.\n");
-    
-    /* Chờ 5 giây để user bấm Ctrl-C */
+    puts("2. SIGINT is now BLOCKED. Send several instances during this phase.");
     for (int i = 5; i > 0; --i) {
         printf("Sleeping %d...\n", i);
         sleep(1);
-        print_pending_signals();
+        if (print_pending_signals() == -1) {
+            perror("inspect pending set");
+            return EXIT_FAILURE;
+        }
     }
-
-    /* 4. Unblock SIGINT */
-    printf("\n3. Unblocking SIGINT...\n");
-    if (sigprocmask(SIG_SETMASK, &old_set, NULL) == -1) {
-        perror("sigprocmask SIG_SETMASK");
-        exit(EXIT_FAILURE);
+    /* phase_mask is known to have SIGINT unblocked; an arbitrary saved mask
+     * would not establish this. Queued standard instances merge while blocked. */
+    puts("3. Restoring the known-unblocked demonstration mask.");
+    if (fflush(stdout) == EOF ||
+        sigprocmask(SIG_SETMASK, &phase_mask, NULL) == -1) {
+        perror("restore demonstration mask/flush");
+        return EXIT_FAILURE;
     }
-
-    /* Ngay khi unblock, NẾU có SIGINT đang pending, handler sẽ được gọi NGAY LẬP TỨC.
-       Hơn nữa, dù user bấm 5 lần Ctrl-C, handler cũng chỉ chạy 1 lần. */
-    
-    printf("\nSIGINT is UNBLOCKED. Program will exit now.\n");
-
-    return 0;
+    int initially_blocked = sigismember(&launch_mask, SIGINT);
+    if (initially_blocked == -1 ||
+        sigprocmask(SIG_SETMASK, &launch_mask, NULL) == -1) {
+        perror("restore launch mask");
+        return EXIT_FAILURE;
+    }
+    printf("Launch mask restored (SIGINT originally %s).\n",
+           initially_blocked ? "blocked" : "unblocked");
+    return fflush(stdout) == EOF || ferror(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;
 }

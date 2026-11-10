@@ -1,91 +1,110 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <errno.h>
+#include <inttypes.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
-#include <signal.h>
+#include <sys/types.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
-/* Sử dụng SIGRTMIN làm tín hiệu kiểm thử */
-#define TEST_SIG (SIGRTMIN + 1)
-
-/**
- * @brief Handler cho Realtime signal, cần SA_SIGINFO để lấy dữ liệu đính kèm
- */
-void rt_handler(int sig, siginfo_t *info, void *ucontext) {
-    (void)ucontext;
-    
-    /* Chú ý: Dùng printf trong handler không an toàn, 
-       nhưng dùng ở đây để minh họa cho sinh viên dễ thấy */
-    printf("[HANDLER] Received Realtime Signal %d with payload (int): %d\n", 
-           sig, info->si_value.sival_int);
-}
-
-int main(void) {
-    struct sigaction sa;
-    sigset_t block_set, old_set;
-    pid_t child_pid;
-
-    printf("Setting up realtime signal handler for signal %d\n", TEST_SIG);
-
-    /* 1. Thiết lập handler */
-    sa.sa_sigaction = rt_handler;
-    sa.sa_flags = SA_SIGINFO; 
-    sigemptyset(&sa.sa_mask);
-    if (sigaction(TEST_SIG, &sa, NULL) == -1) {
-        perror("sigaction");
-        exit(EXIT_FAILURE);
+int main(void)
+{
+    /* SIGRTMIN can be evaluated at runtime, especially with glibc. */
+    int test_signal = SIGRTMIN;
+    if (test_signal >= SIGRTMAX) {
+        fputs("No usable SIGRTMIN + 1 signal\n", stderr);
+        return EXIT_FAILURE;
     }
-
-    /* 2. Block tín hiệu này trong Parent để chứng minh tính chất xếp hàng */
-    sigemptyset(&block_set);
-    sigaddset(&block_set, TEST_SIG);
-    if (sigprocmask(SIG_BLOCK, &block_set, &old_set) == -1) {
-        perror("sigprocmask block");
-        exit(EXIT_FAILURE);
+    ++test_signal;
+    sigset_t set, pending;
+    if (sigemptyset(&set) == -1 || sigaddset(&set, test_signal) == -1 ||
+        sigprocmask(SIG_BLOCK, &set, NULL) == -1 ||
+        sigpending(&pending) == -1) {
+        perror("block realtime signal");
+        return EXIT_FAILURE;
     }
-    printf("[PARENT] Blocked signal %d. Spawning child to send signals...\n", TEST_SIG);
-
-    /* 3. Fork tiến trình con để gửi signal */
-    child_pid = fork();
+    int already_pending = sigismember(&pending, test_signal);
+    if (already_pending != 0) {
+        fputs("Selected signal already pending, or pending-set query failed\n", stderr);
+        return EXIT_FAILURE;
+    }
+    /* Override inherited ignore dispositions so queueing/reaping works.
+     * The selected realtime signal stays blocked through process exit. */
+    struct sigaction sa = {0};
+    sa.sa_handler = SIG_DFL;
+    if (sigemptyset(&sa.sa_mask) == -1 ||
+        sigaction(test_signal, &sa, NULL) == -1 ||
+        sigaction(SIGCHLD, &sa, NULL) == -1) {
+        perror("signal disposition setup");
+        return EXIT_FAILURE;
+    }
+    pid_t parent_pid = getpid();
+    if (printf("[PARENT] PID %jd: queue five payloads on signal %d.\n",
+               (intmax_t)parent_pid, test_signal) < 0 || fflush(stdout) == EOF) {
+        fputs("pre-fork stdout failed\n", stderr);
+        return EXIT_FAILURE;
+    }
+    pid_t child_pid = fork();
     if (child_pid == -1) {
         perror("fork");
-        exit(EXIT_FAILURE);
+        return EXIT_FAILURE;
     }
-
     if (child_pid == 0) {
-        /* ----- TIẾN TRÌNH CON ----- */
-        printf("[CHILD] I will send 5 realtime signals to parent %d\n", getppid());
-        
+        /* A cached intended PID avoids retargeting getppid() after adoption.
+         * It is not protection against arbitrary parent death and PID reuse. */
         for (int i = 1; i <= 5; ++i) {
-            union sigval value;
-            value.sival_int = i * 100; /* Gửi kèm một con số: 100, 200, 300... */
-            
-            printf("[CHILD] Sending signal %d with payload %d\n", TEST_SIG, value.sival_int);
-            if (sigqueue(getppid(), TEST_SIG, value) == -1) {
+            union sigval value = {.sival_int = i * 100};
+            if (sigqueue(parent_pid, test_signal, value) == -1) {
+                /* EAGAIN can mean the user's queued-signal limit was reached.
+                 * Parent checks this failure before waiting for any payload. */
                 perror("sigqueue");
-                exit(EXIT_FAILURE);
+                _exit(EXIT_FAILURE);
             }
         }
-        
-        printf("[CHILD] Done sending. Exiting.\n");
-        exit(EXIT_SUCCESS);
-    } else {
-        /* ----- TIẾN TRÌNH CHA ----- */
-        /* Chờ một chút để con gửi xong toàn bộ 5 signals */
-        sleep(2);
-        
-        printf("\n[PARENT] Child should have finished sending. Unblocking signal %d...\n", TEST_SIG);
-        printf("[PARENT] Notice that ALL 5 signals are queued and handler will run 5 times IN ORDER.\n");
-        
-        /* 4. Unblock tín hiệu. Ngay khi unblock, handler sẽ được kích hoạt 5 lần liên tiếp */
-        if (sigprocmask(SIG_SETMASK, &old_set, NULL) == -1) {
-            perror("sigprocmask unblock");
-            exit(EXIT_FAILURE);
-        }
-
-        /* Chờ con kết thúc */
-        wait(NULL);
-        printf("\n[PARENT] Done.\n");
+        /* No child stdio output or copied buffered data needs flushing. */
+        _exit(EXIT_SUCCESS);
     }
-
-    return 0;
+    int status;
+    pid_t waited;
+    do {
+        waited = waitpid(child_pid, &status, 0);
+    } while (waited == -1 && errno == EINTR);
+    if (waited == -1) {
+        perror("waitpid sender");
+        return EXIT_FAILURE;
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != EXIT_SUCCESS) {
+        fputs("Sender failed; not waiting for missing payloads.\n", stderr);
+        return EXIT_FAILURE;
+    }
+    puts("[PARENT] Sender reaped successfully; accepting queued signals.");
+    /* No timing assumption: all five sends succeeded, no handler consumes
+     * them, and this single thread is the only receiver. No outside senders
+     * should use this test signal during the demonstration. */
+    for (int i = 1; i <= 5; ++i) {
+        siginfo_t info;
+        int received;
+        do {
+            received = sigwaitinfo(&set, &info);
+        } while (received == -1 && errno == EINTR);
+        if (received == -1) {
+            perror("sigwaitinfo");
+            return EXIT_FAILURE;
+        }
+        if (received != test_signal || info.si_code != SI_QUEUE ||
+            info.si_pid != child_pid || info.si_value.sival_int != i * 100) {
+            fputs("Unexpected sender, signal or payload order\n", stderr);
+            return EXIT_FAILURE;
+        }
+        if (printf("[SYNC] sender=%jd signal=%d payload=%d\n",
+                   (intmax_t)info.si_pid, received, info.si_value.sival_int) < 0) {
+            fputs("stdout failed\n", stderr);
+            return EXIT_FAILURE;
+        }
+    }
+    puts("[PARENT] Done.");
+    return fflush(stdout) == EOF || ferror(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;
 }
