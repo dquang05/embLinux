@@ -11,9 +11,9 @@ Status: `not-reviewed` means no documented technical review is known; `reviewed`
 | [03_file_system](01_foundation/03_file_system/) | VFS, links, I/O, ACL, inotify; owner: linux-system-io | [docs](01_foundation/03_file_system/docs/), [src](01_foundation/03_file_system/src/) | not-reviewed |
 | [04_process](01_foundation/04_process/) | process lifecycle, exec, wait, descriptors, scheduling; owner: linux-process-control | [detailed entries below](#04_process) | reviewed |
 | [05_thread](01_foundation/05_thread/) | threads, synchronization, deadlocks, pthreads; owner: linux-concurrency | [docs](01_foundation/05_thread/docs/), [src](01_foundation/05_thread/src/) | reviewed |
-| [06_systemd_and_daemons](02_advanced_ipc/06_systemd_and_daemons/) | systemd, daemon; owner: linux-process-control candidate | [concepts](02_advanced_ipc/06_systemd_and_daemons/docs/concepts.md), [daemon example](02_advanced_ipc/06_systemd_and_daemons/src/01_simple_daemon.c) | not-reviewed |
-| [07_signal](02_advanced_ipc/07_signal/) | signals, masks, sigaction, signalfd; owner: linux-process-control for lifecycle signals | [concepts](02_advanced_ipc/07_signal/docs/concepts.md), [src](02_advanced_ipc/07_signal/src/) | not-reviewed |
-| [08_socket](02_advanced_ipc/08_socket/) | sockets, distributed systems; owner: linux-ipc-networking | [docs](02_advanced_ipc/08_socket/docs/), [src directory](02_advanced_ipc/08_socket/src/) | not-reviewed |
+| [06_systemd_and_daemons](02_advanced_ipc/06_systemd_and_daemons/) | systemd, daemon; owner: linux-process-control candidate | [concepts](02_advanced_ipc/06_systemd_and_daemons/docs/concepts.md), [daemon example](02_advanced_ipc/06_systemd_and_daemons/src/01_simple_daemon.c) | reviewed |
+| [07_signal](02_advanced_ipc/07_signal/) | signals, masks, sigaction, signalfd; owner: linux-process-control for lifecycle signals | [concepts](02_advanced_ipc/07_signal/docs/concepts.md), [src](02_advanced_ipc/07_signal/src/) | reviewed |
+| [08_socket](02_advanced_ipc/08_socket/) | sockets, distributed systems; owner: linux-ipc-networking | [docs](02_advanced_ipc/08_socket/docs/), [src directory](02_advanced_ipc/08_socket/src/) | reviewed |
 | [09_ipc_mechanisms](02_advanced_ipc/09_ipc_mechanisms/) | pipes, semaphores, shared memory, messages, sockets; owner: linux-ipc-networking | [docs](02_advanced_ipc/09_ipc_mechanisms/docs/), [src](02_advanced_ipc/09_ipc_mechanisms/src/) | not-reviewed |
 | [10_memory_management](02_advanced_ipc/10_memory_management/) | memory, mmap, mlock; owner: linux-system-io candidate | [docs](02_advanced_ipc/10_memory_management/docs/), [src](02_advanced_ipc/10_memory_management/src/) | not-reviewed |
 | [11_time_and_timers](03_system_and_io/11_time_and_timers/) | time, POSIX timers, timerfd; owner: linux-system-io candidate | [concepts](03_system_and_io/11_time_and_timers/docs/concepts.md), [src](03_system_and_io/11_time_and_timers/src/) | not-reviewed |
@@ -51,3 +51,15 @@ Read only what the task needs:
 - [Mutex counter](01_foundation/05_thread/src/03_mutex_sync.c): protected increments and process-wide failure policy.
 - [Producer-consumer](01_foundation/05_thread/src/04_producer_consumer.c): finite, non-canceling single-producer/single-consumer buffer with predicate loops.
 - [Makefile](01_foundation/05_thread/Makefile): module build flags and output-directory prerequisites.
+
+## 06_systemd_and_daemons
+
+Status: **reviewed**, not verified. Independent review and approved corrections/clarifications addressed DAE-001 through DAE-013, including broken stdout pipes. Four technical documents accompany the traditional daemon and foreground service examples. Native GCC/Clang strict builds, parallel builds, selected daemon lifecycle/failure tests, foreground SIGTERM and broken-pipe regressions, unit-file configuration checks, and internal links were validated. No actual systemd deployment/activation or journald integration was confirmed. Error paths, scheduling and supervision are not exhaustively tested; cross-target compatibility is not guaranteed.
+
+## 07_signal
+
+Status: **reviewed**, not verified. Independent source/build/runtime review accepted the resolution of SIG-001 through SIG-012. Five teaching examples cover asynchronous flags, standard-signal masks/pending/coalescing, SA_SIGINFO with bounded self-pipe notification, queued realtime signals via sigwaitinfo, and Linux signalfd. Native GCC/Clang builds and selected signal/mask/metadata/acceptance tests support the corrections. Notification is bounded/best-effort; no exhaustive signal-race or scheduler proof, production-readiness claim, or cross-architecture/libc guarantee is made.
+
+## 08_socket
+
+Status: **reviewed**, not verified. Independent review accepted MOD08-001 through MOD08-013, corrected TCP/UDP/UNIX documentation, four practical C programs and their shared local helper header. Native GCC/Clang builds and Makefile dependency/incremental checks passed. Separately reported independent runtime tests succeeded for TCP loopback echo, UDP datagrams and UNIX socketpair in another environment; Codex did not reproduce those successes, and its Prompt 13 runtime attempts were blocked by EPERM. No stress/load, adverse-scheduling, broad network-failure or alternate-target guarantee is made.
