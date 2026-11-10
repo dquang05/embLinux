@@ -1,30 +1,34 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -Werror -g -I./include
+CFLAGS ?= -std=c11 -Wall -Wextra -Werror -g
+CPPFLAGS ?=
+LDFLAGS ?=
+LDLIBS ?=
 
 SRC_DIR = src
-OBJ_DIR = build
-SOURCES = $(wildcard $(SRC_DIR)/*.c)
-OBJECTS = $(SOURCES:$(SRC_DIR)/%.c=$(OBJ_DIR)/%.o)
-TARGET = $(OBJ_DIR)/demo_app
+INC_DIR = include
+BUILD_DIR = build
+SOURCES = $(sort $(wildcard $(SRC_DIR)/*.c))
+HEADERS = $(wildcard $(INC_DIR)/*.h)
+TARGETS = $(SOURCES:$(SRC_DIR)/%.c=$(BUILD_DIR)/%)
 
-# Do not build if no source files exist
 ifeq ($(strip $(SOURCES)),)
 all:
 	@echo "No source files found in $(SRC_DIR). Nothing to build."
 else
-all: dir $(TARGET)
+all: $(TARGETS)
 endif
 
-dir:
-	@mkdir -p $(OBJ_DIR)
+dir: | $(BUILD_DIR)
 
-$(TARGET): $(OBJECTS)
-	$(CC) $(CFLAGS) $^ -o $@
+$(BUILD_DIR):
+	mkdir -p $@
 
-$(OBJ_DIR)/%.o: $(SRC_DIR)/%.c
-	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD_DIR)/%: $(SRC_DIR)/%.c $(HEADERS) | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(INC_DIR) $(LDFLAGS) $< $(LDLIBS) -o $@
 
+# Remove only our known executables; retain unrelated files in build/.
 clean:
-	rm -rf $(OBJ_DIR)
+	rm -f -- $(TARGETS)
+	@rmdir -- $(BUILD_DIR) 2>/dev/null || :
 
 .PHONY: all clean dir

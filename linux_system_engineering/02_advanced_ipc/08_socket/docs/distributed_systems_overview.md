@@ -43,13 +43,18 @@ Transport layer protocols use a **Port Number** to identify the process (applica
 The goal is to allow users to access network files exactly as if they were on local hard drives.
 - **Client-Server Architecture (e.g., NFS, OpenAFS):**
   - **NFS (Network File System):** The original version was designed statelessly, making server recovery extremely easy upon a crash. Provides the ability to "mount" remote directories into the local directory tree. However, it generates many network messages (chatty).
-  - **OpenAFS:** Focuses on serving a large number of clients (scalability). The client downloads a large chunk of files to its machine and only writes back to the server when the file is closed.
+  - **OpenAFS:** Focuses on serving a large number of clients (scalability). The client downloads a large chunk of files to its machine and normally uses a save-on-close model. Modified data may also reach the server earlier, for example through fsync or cache-pressure flushing; close is not the only possible write-back point.
 - **Cluster-Based Architecture (GFS, Hadoop/HDFS):**
   - Developed to handle massive Big Data.
   - An extremely large file is split into multiple "chunks" and replicated across many **Data Servers**.
-  - A single **Metadata Server** (or master) stores the location map of these chunks. When a client needs to read a file, it contacts the Metadata Server first, then communicates directly with the respective Data Servers. Allows parallel and infinitely scalable data read/write operations.
+  - A single **Metadata Server** (or master) stores the location map of these chunks. When a client needs to read a file, it contacts the Metadata Server first, then communicates directly with the respective Data Servers. Allows parallel and scalable access, subject to metadata-operation, storage, network and physical resource limits. A single metadata server can become a bottleneck; scaling is not infinite.
 
 - **DFS Caching and Consistency Issues:**
   - To optimize access, data is often cached in the RAM or disk of the client.
-  - **Write-through:** Immediately updates the server whenever the client makes a change (Safe, no data loss on crash, but slow).
+  - **Write-through:** Propagates updates to the server promptly and can reduce local dirty-cache loss windows. Sending a request, receiving a server acknowledgement, reaching volatile server buffers and committing to stable storage are different milestones. Durability depends on the protocol's write/commit/flush contract and whether the failure affects the client, server, storage or power. It is not a guarantee against every crash.
   - **Delayed-write (Write-back / Write-on-close):** Modifies in the cache first, and after some time (or upon file close), bulk pushes to the server (High speed but risks data loss).
+
+
+For example, NFSv3 distinguishes UNSTABLE, DATA_SYNC and FILE_SYNC write results and uses COMMIT where needed. OpenAFS documents server receipt at close separately from nonvolatile-storage acknowledgement for fsync. These conditions qualify the cache-policy comparison; no filesystem/cluster deployment is part of this module.
+
+References: [NFSv3 RFC 1813 WRITE/COMMIT](https://www.rfc-editor.org/rfc/rfc1813.html), [OpenAFS save-on-close](https://docs.openafs.org/AdminGuide/HDRWQ29.html), [HDFS scaling context](https://hadoop.apache.org/docs/current/hadoop-project-dist/hadoop-hdfs/Federation.html).
