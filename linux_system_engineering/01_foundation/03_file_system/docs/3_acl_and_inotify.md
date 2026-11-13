@@ -38,10 +38,10 @@ From the command line, ACLs are managed using:
 When a file has an ACL, the output of `ls -l` will show a `+` sign at the end of the permission string (e.g., `-rw-rw-r--+`).
 
 ### ACL API
-While command-line tools are preferred, programs can manipulate ACLs programmatically using the `<sys/acl.h>` header and linking against `-lacl`. 
+Administrative shell examples above use `setfacl`/`getfacl`. Programs can use the libacl APIs (`<sys/acl.h>`, link `-lacl`) where available; deployment requires the appropriate library and filesystem ACL support.
 
 > [!WARNING]
-> Programmatic ACL manipulation in C is extremely complex due to the opaque structures involved. In most embedded and system applications, calling `system("setfacl ...")` or using higher-level abstractions is often preferred unless performance is hyper-critical.
+> `system()` executes a shell: interpolated filenames/users can introduce shell injection and lose argument boundaries. Do not use it in privileged programs or concatenate untrusted inputs. Prefer libacl for programmatic changes, or a checked direct argv-based exec of a trusted `setfacl` executable when an external tool is appropriate. Check its wait status and control the environment. See [Module 04 exec/system](../../04_process/docs/process_creation_execution.md), [system(3)](https://man7.org/linux/man-pages/man3/system.3.html) and [acl(5)](https://man7.org/linux/man-pages/man5/acl.5.html).
 
 ---
 
@@ -81,4 +81,4 @@ Linux introduced the **`inotify`** API to solve this elegantly. It provides a me
 ### Best Practices & Limitations
 - **Recursive Watching:** `inotify` does **not** watch directories recursively. If you watch `/home`, you will not get events for `/home/user/file.txt`. You must manually add a watch for every single subdirectory.
 - **Event Queues:** If your application processes events too slowly, the kernel's `inotify` event queue will fill up, and events will be dropped (yielding an `IN_Q_OVERFLOW` event).
-- **Blocking Read:** The `read()` call on the inotify descriptor blocks until an event occurs. You can use `select()` or `poll()` if you need to monitor other inputs simultaneously.
+- **Blocking Read:** The `read()` call on the inotify descriptor blocks until an event occurs. You can use `select()` or `poll()` if you need to monitor other inputs simultaneously. See [Module 12 readiness](../../../03_system_and_io/12_io_model/docs/core_knowledge.md) for later deeper treatment and [Module 11 clocks/deadlines](../../../03_system_and_io/11_time_and_timers/docs/concepts.md) for timeout domains; this lesson needs only the local descriptor/read contract.

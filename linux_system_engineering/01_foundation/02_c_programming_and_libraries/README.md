@@ -13,4 +13,6 @@
 
 ## Usage Instructions
 - Read the detailed theoretical concepts in the `docs/concepts.md` document.
-- Future source code examples will be placed in the `src/` directory.
+- Build using the local [Makefile](Makefile): `make`. Inspect [library linking](src/library_demo.c), [dynamic loading](src/dlopen_demo.c), [math implementation](src/math_lib.c) and [error handling](src/error_handling_demo.c).
+- `./build/error_handling_demo` returns0 only after the expected private-path ENOENT demonstration; `./build/error_handling_demo existing` exercises successful open/close. Unexpected operation failures return1 and invalid arguments2. Each run removes its owned fixture; neither outcome assumes a global `/tmp` name is absent.
+- `app_static` incorporates `libmath.a` but may still depend on shared libc. See [concepts](docs/concepts.md); these are educational examples, not deployment guarantees.

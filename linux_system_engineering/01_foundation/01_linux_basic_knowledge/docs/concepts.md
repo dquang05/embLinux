@@ -19,8 +19,8 @@ An Operating System (OS) acts as the intermediary between users (or applications
 
 ## 2. System Architecture & Protection
 
-### Protection Rings (User Mode vs. Kernel Mode)
-To protect the system from buggy or malicious applications, modern CPUs support **Dual-mode operation**:
+### Privilege Modes (x86 Ring Examples)
+To protect the system from buggy or malicious applications, CPUs provide architecture-specific privilege modes. The following Ring 0/3 terminology is an x86 example, not an ARM or universal numbering scheme:
 - **Kernel Mode (Ring 0):** The highest privilege level. Code executing here (the Linux Kernel) has unrestricted access to all CPU instructions and hardware memory space.
 - **User Mode (Ring 3):** A restricted privilege mode. User processes running here cannot execute hardware instructions directly (e.g., I/O commands). To interact with hardware, they must request the OS to perform the task via a System Call.
 
@@ -49,10 +49,10 @@ To protect the system from buggy or malicious applications, modern CPUs support 
 A System Call is the gateway and the sole programming interface for a User Mode process to request the Kernel to perform privileged operations (reading/writing files, allocating memory, managing networks).
 
 When a System Call is invoked:
-1. The process triggers a **Software Interrupt** (often called a Trap).
-2. A **Context Switch** occurs, transitioning the CPU from User Mode to Kernel Mode.
+1. An architecture-specific entry instruction transfers control to the kernel (for example x86-64 `syscall` or ARM `svc`).
+2. This is a **privilege-mode transition**, not necessarily a scheduler context switch to another task.
 3. The kernel verifies the validity of the parameters and safely executes the task.
-4. Execution returns to User Mode, allowing the process to continue.
+4. Execution can return in the same task without scheduling another task. Blocking or preemption may cause a separate scheduler context switch; see [Module 04 process scheduling](../../04_process/docs/concepts.md).
 
 ### System Call vs. Standard C Library (glibc)
 C programmers rarely write raw Assembly code to invoke System Calls. Instead, they use APIs provided by the standard C library (`glibc`, or `uClibc`/`musl` in embedded systems).
@@ -68,9 +68,9 @@ The process of translating C source code into an Executable program involves sev
 2. **Compilation:** Translates C code into Assembly code.
 3. **Assembly:** Translates Assembly code into binary Object files (`.o`).
 4. **Linking:** The Linker combines `.o` files with libraries to create the final Executable file (typically in ELF format on Linux).
-    - **Static Library (`.a`):** Extracts and copies the machine code of the library directly into the executable. The resulting file is larger but runs independently without requiring external library installations (Portable).
-    - **Shared/Dynamic Library (`.so`):** Contains only references. The OS loads the library into RAM dynamically when the program is executed. This saves RAM when multiple applications share the same library.
-5. **Loading:** When you run an application (e.g., `./app`), the OS **Loader** reads the ELF file, allocates virtual memory space, loads the machine code and any required Shared Libraries into RAM, and begins execution at the `main()` function.
+    - **Static Library (`.a`):** The linker includes needed archive members. This removes a runtime dependency on that archive, but other dynamic dependencies can remain; linking one `.a` does not make a fully static or universally portable executable.
+    - **Shared/Dynamic Library (`.so`):** Contains code/data and symbol/relocation information. A dynamic loader resolves dependencies and symbols; eligible code pages may be shared, while writable state remains process-specific. ABI/version compatibility still matters.
+5. **Loading:** ELF describes mapped segments and an entry address. For a dynamically linked program the kernel starts the ELF interpreter, which loads dependencies and transfers control to program startup. Runtime startup (commonly `_start`) eventually calls `main()`; `main` is not generally the ELF entry point. See [Module 02 linking examples](../../02_c_programming_and_libraries/README.md) and [ELF](https://man7.org/linux/man-pages/man5/elf.5.html).
 
 ---
 

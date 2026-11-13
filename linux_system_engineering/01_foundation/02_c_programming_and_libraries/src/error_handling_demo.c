@@ -1,49 +1,49 @@
-/**
- * @file error_handling_demo.c
- * @brief Demonstrates error handling in Linux using errno, perror(), and strerror().
- */
-
+/* Educational errno diagnostics. Default ENOENT is an expected success of the
+ * demonstration, not a test failure; `existing` exercises successful open. */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <errno.h>
 #include <string.h>
+#include <unistd.h>
 
-/**
- * @brief Main execution function.
- * 
- * Attempts to open a non-existent file to intentionally trigger an error,
- * then demonstrates how to properly capture and log that error.
- * 
- * @return EXIT_SUCCESS on success, EXIT_FAILURE on expected failure.
- */
-int main(void) {
-    printf("Attempting to open a non-existent file...\n");
-
-    // Attempt to open a file that does not exist in read-only mode
-    int fd = open("/tmp/this_file_does_not_exist.txt", O_RDONLY);
-
-    // Error Handling Standard: Always check the return value
+int main(int argc, char **argv) {
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "existing") != 0)) {
+        fputs("Usage: error_handling_demo [existing]\n", stderr);
+        return 2;
+    }
+    char dir[] = "/tmp/errno-demo-XXXXXX";
+    if (mkdtemp(dir) == NULL) { perror("mkdtemp"); return 1; }
+    char path[sizeof(dir) + sizeof("/input")];
+    int result = 1, owned_file = 0;
+    int length = snprintf(path, sizeof(path), "%s/input", dir);
+    if (length < 0 || (size_t)length >= sizeof(path)) goto done;
+    if (argc == 2) {
+        int created = open(path, O_CREAT | O_EXCL | O_WRONLY, 0600);
+        if (created == -1) { perror("create fixture"); goto done; }
+        owned_file = 1;
+        if (close(created) == -1) { perror("close fixture"); goto done; }
+    }
+    int fd = open(path, O_RDONLY);
     if (fd == -1) {
-        // Method 1: Using perror()
-        // perror() automatically appends the string representation of errno
-        perror("Error (via perror) opening file");
-
-        // Method 2: Using strerror()
-        // strerror() returns a pointer to the error message string
-        fprintf(stderr, "Error (via strerror) opening file: %s (errno: %d)\n", strerror(errno), errno);
-        
-        return EXIT_FAILURE; // Return failure as expected
+        const int saved_errno = errno; /* Before any cleanup or logging. */
+        errno = saved_errno;
+        perror("open (perror)");
+        if (fprintf(stderr, "open (strerror): %s (errno: %d)\n",
+                    strerror(saved_errno), saved_errno) < 0) goto done;
+        if (argc == 1 && saved_errno == ENOENT) {
+            result = 0; /* Expected missing child of our private directory. */
+        }
+    } else {
+        /* Reachable with `existing`; an unexpected default success still fails. */
+        if (close(fd) == -1) { perror("close input"); goto done; }
+        if (argc == 2) result = 0;
     }
-
-    // Resource Management Standard: Close what you open
-    // (This block will never be reached in this demo, but it's good practice)
-    if (close(fd) == -1) {
-        perror("Error closing file");
-        return EXIT_FAILURE;
-    }
-
-    printf("File opened successfully.\n");
-    return EXIT_SUCCESS;
+done:
+    if (owned_file && unlink(path) == -1) { perror("unlink fixture"); result = 1; }
+    if (rmdir(dir) == -1) { perror("rmdir fixture"); result = 1; }
+    if (result == 0 && (puts("Expected open outcome verified; owned fixture removed.") == EOF ||
+                        fflush(stdout) == EOF)) return 1;
+    return result;
 }

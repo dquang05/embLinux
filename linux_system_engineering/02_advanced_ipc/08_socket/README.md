@@ -1,11 +1,11 @@
 # Chapter: Socket
 
 ## Objectives
-- [Add detailed chapter objectives here]
+- Compare TCP, UDP and local socket semantics with finite loopback exercises.
 
 ## References
-- **OSC**: Chapter [X]
-- **TLPI**: Chapter [Y]
+- [Detailed module documentation](docs/) and [source examples](src/).
+- [Knowledge index and task routes](../../knowledge-index.md).
 
 ## Usage Instructions
 

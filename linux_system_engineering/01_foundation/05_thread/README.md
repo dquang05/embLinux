@@ -1,13 +1,13 @@
 # Chapter: Thread
 
 ## Objectives
-- [Add detailed chapter objectives here]
+- Study thread lifetime, synchronization, predicate loops and deadlocks.
 
 ## References
-- **OSC**: Chapter [X]
-- **TLPI**: Chapter [Y]
+- [Detailed module documentation](docs/) and [source examples](src/).
+- [Knowledge index and task routes](../../knowledge-index.md).
 
 ## Usage Instructions
-- Read detailed theory in the `docs/` directory.
-- Review and run practical examples in the `src/` directory.
-- Use the `make` command to compile all examples.
+- Read the [theory and API contracts](docs/).
+- Inspect the [standalone examples](src/) and their assumptions before running.
+- Build with the local [Makefile](Makefile): `make`. Educational examples are not production frameworks.

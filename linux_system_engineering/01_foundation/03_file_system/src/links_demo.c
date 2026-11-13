@@ -1,73 +1,56 @@
-/**
- * @file links_demo.c
- * @brief Demonstrates creating and removing hard and soft links.
- */
-
+/* Educational names/inodes: private directory, exclusive file, tracked links. */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
-#include <fcntl.h>
+#include <string.h>
 #include <sys/stat.h>
-
-#define TARGET_FILE "build/target.txt"
-#define HARD_LINK "build/hard_link.txt"
-#define SOFT_LINK "build/soft_link.txt"
-
-/**
- * @brief Helper function to print inode number.
- */
-void print_inode(const char *filename) {
-    struct stat file_stat;
-    // Use lstat to get info about the link itself, not the target
-    if (lstat(filename, &file_stat) == -1) {
-        perror("lstat failed");
-    } else {
-        printf("File: %-20s | Inode: %lu | Hard Links: %lu\n", 
-               filename, (unsigned long)file_stat.st_ino, (unsigned long)file_stat.st_nlink);
-    }
-}
+#include <unistd.h>
 
 int main(void) {
-    printf("--- Links Demo ---\n");
-
-    /* 1. Create a target file */
-    int fd = open(TARGET_FILE, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
-    if (fd == -1) {
-        perror("open target failed");
-        return EXIT_FAILURE;
+    char dir[] = ".links-demo-XXXXXX";
+    if (mkdtemp(dir) == NULL) { perror("mkdtemp"); return 1; }
+    char target[64], hard[64], soft[64];
+    /* Each fixed template plus suffix fits these arrays. */
+    snprintf(target, sizeof(target), "%s/target.txt", dir);
+    snprintf(hard, sizeof(hard), "%s/hard.txt", dir);
+    snprintf(soft, sizeof(soft), "%s/soft.txt", dir);
+    int fd = -1, owned = 0, hard_owned = 0, soft_owned = 0, result = 1;
+    fd = open(target, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd == -1) { perror("open target"); goto done; }
+    owned = 1;
+    const char data[] = "Data";
+    size_t sent = 0;
+    while (sent < sizeof(data)-1) {
+        ssize_t n = write(fd, data+sent, sizeof(data)-1-sent);
+        if (n == -1 && errno == EINTR) continue;
+        if (n <= 0) { perror("write target"); goto done; }
+        sent += (size_t)n;
     }
-    if (write(fd, "Data", 4) == -1) {
-        perror("write target failed");
+    int old = fd; fd = -1;
+    if (close(old) == -1) { perror("close target"); goto done; }
+    if (link(target, hard) == -1) { perror("link"); goto done; }
+    hard_owned = 1;
+    /* Relative target is resolved from the symlink's directory. */
+    if (symlink("target.txt", soft) == -1) { perror("symlink"); goto done; }
+    soft_owned = 1;
+    struct stat a, b, c;
+    if (lstat(target, &a) == -1 || lstat(hard, &b) == -1 || lstat(soft, &c) == -1) {
+        perror("lstat"); goto done;
     }
-    close(fd);
-
-    /* 2. Create a Hard Link */
-    if (link(TARGET_FILE, HARD_LINK) == -1) {
-        perror("link failed");
-        return EXIT_FAILURE;
+    if (a.st_dev != b.st_dev || a.st_ino != b.st_ino || a.st_nlink != 2 || !S_ISLNK(c.st_mode)) {
+        fputs("Unexpected link identity/type\n", stderr); goto done;
     }
-    printf("Hard link created: %s -> %s\n", HARD_LINK, TARGET_FILE);
-
-    /* 3. Create a Soft (Symbolic) Link */
-    // Note: symlink target path is relative to the symlink's location if it's a relative path.
-    // Since both the symlink and target are inside build/, we just link to "target.txt"
-    if (symlink("target.txt", SOFT_LINK) == -1) {
-        perror("symlink failed");
-        return EXIT_FAILURE;
-    }
-    printf("Soft link created: %s -> target.txt\n", SOFT_LINK);
-
-    /* 4. Compare Inodes */
-    printf("\n--- Inode Information ---\n");
-    print_inode(TARGET_FILE);
-    print_inode(HARD_LINK);
-    print_inode(SOFT_LINK);
-
-    /* 5. Clean up */
-    unlink(TARGET_FILE);
-    unlink(HARD_LINK);
-    unlink(SOFT_LINK);
-    printf("\nCleaned up files.\n");
-
-    return EXIT_SUCCESS;
+    if (printf("Target/hard link share inode %lu; symlink has its own object.\n",
+               (unsigned long)a.st_ino) < 0) goto done;
+    result = 0;
+done:
+    if (fd != -1 && close(fd) == -1) { perror("close"); result = 1; }
+    if (soft_owned && unlink(soft) == -1) { perror("unlink soft"); result = 1; }
+    if (hard_owned && unlink(hard) == -1) { perror("unlink hard"); result = 1; }
+    if (owned && unlink(target) == -1) { perror("unlink target"); result = 1; }
+    if (rmdir(dir) == -1) { perror("rmdir"); result = 1; }
+    if (fflush(stdout) == EOF) result = 1;
+    return result;
 }

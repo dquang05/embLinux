@@ -12,6 +12,14 @@ One of the distinguishing features of the UNIX/Linux I/O model is **Universality
 - Devices
 - Pipes and Sockets
 
+### Streams (`FILE *`) versus descriptors (`int fd`)
+
+A descriptor from `open()` names an open file description (offset/status flags). `read`/`write` return byte counts; handle EOF, short transfers and errors. A `FILE *` from `fopen()` wraps an underlying descriptor with stdio state/buffering. `fread`/`fwrite` return item counts; use `feof`/`ferror` to distinguish a short read's cause.
+
+`fileno(stream)` borrows its fd; `fdopen(fd, mode)` does not duplicate it. On successful wrapping, `fclose()` flushes/closes it; on failure the caller still owns the fd. Avoid independently closing the borrowed descriptor or mixing interfaces without the linked-handle coordination rules. Check output/flush/close errors. Flushing a stream submits bytes, not a durable storage transaction.
+
+[Module 12 buffering and coordinated output](../../../03_system_and_io/12_io_model/docs/core_knowledge.md) is later deeper treatment, not a prerequisite to ordinary descriptor calls here. Keep one interface per stream when possible. [fdopen contract](https://man7.org/linux/man-pages/man3/fdopen.3.html).
+
 ### File Descriptors
 All system calls for I/O refer to open files using a **File Descriptor (fd)**, which is simply a non-negative integer. 
 By convention, every process starts with three standard file descriptors:
@@ -60,7 +68,7 @@ Releases the file descriptor. It is a critical embedded standard to always `clos
 ## 3. Advanced I/O Features
 
 ### Changing File Offset: `lseek()`
-Every open file has an associated "file offset" (the position where the next `read` or `write` will occur).
+For seekable objects, the open file description carries the offset used by the next ordinary `read` or `write`; duplicated/inherited descriptors can share it.
 ```c
 #include <unistd.h>
 off_t lseek(int fd, off_t offset, int whence);
@@ -74,10 +82,12 @@ off_t lseek(int fd, off_t offset, int whence);
 > If you `lseek` past the end of a file and write data, a "hole" is created. These holes do not consume actual disk space until data is written to them. Such files are called **Sparse Files**.
 
 ### Atomicity and Race Conditions
-A race condition occurs when two processes try to write to the same file simultaneously. 
+A race can occur when concurrent writers access conflicting file state without the required coordination.
 For example, if two processes want to append data, reading the end of the file with `lseek()` and then calling `write()` is **not** atomic. Another process might write data in between those two calls.
-- **Solution:** Use the `O_APPEND` flag when calling `open()`. The kernel guarantees that appending data is an atomic operation.
-- **Alternative:** Use `pread()` and `pwrite()`, which perform I/O at a specific offset without modifying the global file offset, ensuring thread-safe atomic I/O.
+- **Append:** `O_APPEND` couples end-of-file offset selection with each `write()`. It does not make a multi-call record transactional. Filesystem semantics matter: NFS may simulate append and permit races.
+- **Positional I/O:** `pread()`/`pwrite()` use an explicit offset without changing the **open-file-description offset**. They do not reserve append ranges: coordinate overlapping ranges and append-position allocation separately. Check errors and positive short transfers; retries are separate operations.
+- **Linux qualification:** `pwrite()` on an `O_APPEND` descriptor appends regardless of its supplied offset, unlike POSIX's required positional behavior. Do not combine these assuming an explicit offset will win.
+- See [pread/pwrite](https://man7.org/linux/man-pages/man2/pread.2.html), [open/O_APPEND](https://man7.org/linux/man-pages/man2/open.2.html) and [Module 12 vector I/O/framing](../../../03_system_and_io/12_io_model/docs/advanced_optimizations.md).
 
 ### File Descriptor Manipulation: `fcntl()`
 The `fcntl()` system call performs various control operations on an open file descriptor.

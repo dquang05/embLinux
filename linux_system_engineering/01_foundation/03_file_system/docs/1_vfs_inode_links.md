@@ -12,7 +12,7 @@ Files contain data (the actual content) and metadata (attributes like name, iden
 
 ### Directory Structure
 To manage millions of files, operating systems use directories (also called folders). A directory can be viewed as a symbol table that translates file names into their corresponding directory entries.
-- **Tree-Structured Directories:** The standard approach in modern OS (including Linux). It allows users to create their own subdirectories and organize files hierarchically. Every file in the system has a unique absolute path starting from the root directory `/`.
+- **Tree-Structured Directories:** The standard approach in modern OS (including Linux). It allows users to create their own subdirectories and organize files hierarchically. An absolute pathname is resolved from `/` in the caller's namespace; an underlying object can have multiple names (hard links, aliases or mounts) or no name while still referenced. A pathname is not a unique permanent object identity.
 
 ### Protection
 When information is stored in a computer system, it must be protected from physical damage (reliability) and improper access (protection). 
@@ -61,7 +61,7 @@ Because of the separation of directory entries (which hold the file name) and in
 
 - **Hard Link:** A new directory entry that points directly to an existing inode. 
   - The inode maintains a `link count` (the number of hard links pointing to it). 
-  - The actual file data is only deleted from the disk when the link count reaches zero. 
+  - Unlink removes a directory entry, not existing access through an open descriptor. Reclamation requires the last link and remaining open/mapping references to be released. A removed name can be recreated for a different object; do not assume checking a name and later opening it is race-free. Use atomic exclusive creation (`O_CREAT | O_EXCL`) when claiming a new file, and remove only names you own. POSIX shm, message queues and SysV IDs have resource-specific removal/lifetime contracts; ordinary-file rules are not universal. See [unlink(2)](https://man7.org/linux/man-pages/man2/unlink.2.html), [Module 09 creator ownership](../../../02_advanced_ipc/09_ipc_mechanisms/docs/shared_memory.md) and [Module 10 mapping lifetime](../../../02_advanced_ipc/10_memory_management/docs/core_knowledge.md).
   - *Limitations:* You cannot create hard links across different file systems (because inode numbers are only unique within a single file system), nor can you hard-link directories (to prevent circular loops).
 - **Soft Link (Symbolic Link):** A special type of file whose data block contains the *path name* of another file. 
   - If the original file is deleted, the soft link remains but points nowhere (it becomes a "dangling link"). 

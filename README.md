@@ -31,6 +31,7 @@ The architecture of `modern_cpp_core` was heavily inspired by the following foun
 
 ### 1. `linux_system_engineering/`
 
+Start with the [Linux knowledge index](linux_system_engineering/knowledge-index.md) for task routes, review state and docs/source examples. Each curriculum module uses its own Makefile; the CMake instructions below apply to `modern_cpp_core`.
 
 ### 2. `C++_ConcurrencyInAction/`
 Legacy implementations based on *C++ Concurrency in Action*. These contain the classic C++11/14 threading and synchronization patterns that `modern_cpp_core` aims to solve and deprecate.

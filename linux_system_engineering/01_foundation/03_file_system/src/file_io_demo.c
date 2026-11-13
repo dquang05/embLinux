@@ -1,67 +1,45 @@
-/**
- * @file file_io_demo.c
- * @brief Demonstrates universal I/O model (open, read, write, lseek, close).
- */
-
+/* Educational complete byte transfer; only the mkstemp-created file is owned. */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <fcntl.h>
-#include <unistd.h>
 #include <string.h>
-#include <errno.h>
-
-#define FILE_NAME "build/test_io.txt"
-#define BUF_SIZE 100
+#include <unistd.h>
 
 int main(void) {
-    int fd;
-    ssize_t bytes_written, bytes_read;
-    char write_buf[] = "Hello, Linux File System!";
-    char read_buf[BUF_SIZE];
-
-    printf("--- Universal I/O Demo ---\n");
-
-    /* 1. Open / Create file */
-    fd = open(FILE_NAME, O_CREAT | O_RDWR | O_TRUNC, S_IRUSR | S_IWUSR);
-    if (fd == -1) {
-        perror("open failed");
-        return EXIT_FAILURE;
+    char path[] = ".file-io-XXXXXX";
+    int fd = mkstemp(path);
+    if (fd == -1) { perror("mkstemp"); return 1; }
+    int result = 1;
+    const char payload[] = "Hello, Linux File System!";
+    char received[sizeof(payload)];
+    size_t used = 0;
+    while (used < sizeof(payload)-1) {
+        ssize_t n = write(fd, payload+used, sizeof(payload)-1-used);
+        if (n == -1 && errno == EINTR) continue;
+        if (n <= 0) { perror("write payload"); goto done; }
+        used += (size_t)n;
     }
-    printf("File '%s' opened successfully (fd: %d).\n", FILE_NAME, fd);
-
-    /* 2. Write to file */
-    bytes_written = write(fd, write_buf, strlen(write_buf));
-    if (bytes_written == -1) {
-        perror("write failed");
-        close(fd);
-        return EXIT_FAILURE;
+    if (lseek(fd, 0, SEEK_SET) == -1) { perror("lseek"); goto done; }
+    used = 0;
+    for (;;) {
+        ssize_t n = read(fd, received+used, sizeof(received)-used);
+        if (n == -1 && errno == EINTR) continue;
+        if (n == -1) { perror("read"); goto done; }
+        if (n == 0) break;
+        used += (size_t)n;
+        if (used == sizeof(received)) { fputs("Oversized payload\n", stderr); goto done; }
     }
-    printf("Wrote %zd bytes to the file.\n", bytes_written);
-
-    /* 3. Change file offset (lseek) to read from beginning */
-    if (lseek(fd, 0, SEEK_SET) == -1) {
-        perror("lseek failed");
-        close(fd);
-        return EXIT_FAILURE;
+    if (used != sizeof(payload)-1 || memcmp(received, payload, used) != 0) {
+        fputs("Unexpected payload\n", stderr); goto done;
     }
-    printf("File offset reset to beginning.\n");
-
-    /* 4. Read from file */
-    memset(read_buf, 0, BUF_SIZE); // Clear buffer
-    bytes_read = read(fd, read_buf, BUF_SIZE - 1); // Leave space for null-terminator
-    if (bytes_read == -1) {
-        perror("read failed");
-        close(fd);
-        return EXIT_FAILURE;
-    }
-    printf("Read %zd bytes: '%s'\n", bytes_read, read_buf);
-
-    /* 5. Close file */
-    if (close(fd) == -1) {
-        perror("close failed");
-        return EXIT_FAILURE;
-    }
-    printf("File closed successfully.\n");
-
-    return EXIT_SUCCESS;
+    received[used] = '\0';
+    if (printf("Verified %zu bytes: %s\n", used, received) < 0) goto done;
+    result = 0;
+done:
+    /* Linux close errors are reported, never retried on the same integer. */
+    if (close(fd) == -1) { perror("close"); result = 1; }
+    if (unlink(path) == -1) { perror("unlink owned file"); result = 1; }
+    if (fflush(stdout) == EOF) result = 1;
+    return result;
 }
