@@ -1,127 +1,171 @@
-/**
- * @file 03_poll_demo.c
- * @brief Demonstrates I/O Multiplexing using poll().
- *
- * This demo shows:
- * 1. How to monitor descriptors using an array of struct pollfd.
- * 2. Separation of requested events (events) and returned events (revents).
- * 3. Handling millisecond-precision timeouts.
- * 4. Detecting hangup/closure events with POLLHUP.
- */
-
+/** Multiplexed producer byte streams, validated incrementally through EOF. */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
-#include <poll.h>
-#include <sys/wait.h>
 #include <string.h>
-#include <errno.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 
-#define NUM_PIPES 3
+static int close_owned(int *fd) {
+    if (*fd == -1) return 0;
+    int value = *fd;
+    *fd = -1; /* Linux close is not retried, even on error. */
+    if (close(value) == -1) { perror("close"); return -1; }
+    return 0;
+}
+
+static int process_policy(void) {
+    struct sigaction a = {0};
+    if (sigemptyset(&a.sa_mask) == -1) return -1;
+    a.sa_handler = SIG_DFL;
+    if (sigaction(SIGCHLD, &a, NULL) == -1) return -1;
+    a.sa_handler = SIG_IGN;
+    return sigaction(SIGPIPE, &a, NULL);
+}
+
+static int write_all(int fd, const void *data, size_t length) {
+    const unsigned char *p = data;
+    while (length) {
+        ssize_t n = write(fd, p, length);
+        if (n == -1 && errno == EINTR) continue;
+        if (n <= 0) { if (n == 0) errno = EIO; perror("write"); return -1; }
+        p += (size_t)n;
+        length -= (size_t)n;
+    }
+    return 0;
+}
+
+/* Delay is for visible pacing, never publication or message framing. */
+static int delay_ms(long ms) {
+    struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
+    while (nanosleep(&t, &t) == -1) {
+        if (errno != EINTR) { perror("nanosleep"); return -1; }
+    }
+    return 0;
+}
+
+static int finish_child(pid_t *pid, int cancel) {
+    if (*pid <= 0) return 0;
+    int failed = 0, status;
+    if (cancel && kill(*pid, SIGKILL) == -1 && errno != ESRCH) {
+        perror("kill(owned child)"); failed = 1;
+    }
+    pid_t n;
+    do { n = waitpid(*pid, &status, 0); } while (n == -1 && errno == EINTR);
+    if (n == -1) { perror("waitpid"); return -1; }
+    *pid = -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        fprintf(stderr, "Owned child did not exit successfully\n");
+        failed = 1;
+    }
+    return failed ? -1 : 0;
+}
+
+static int nonblocking(int fd) {
+    int f = fcntl(fd, F_GETFL);
+    return f == -1 ? -1 : fcntl(fd, F_SETFL, f | O_NONBLOCK);
+}
+#include <poll.h>
+
+#define PRODUCERS 3
 
 int main(void) {
-    int pipes[NUM_PIPES][2];
-    struct pollfd fds[NUM_PIPES];
-    char buf[128];
-
-    printf("============================================================\n");
-    printf("   Demo: I/O Multiplexing with poll()\n");
-    printf("============================================================\n\n");
-
-    /* Create 3 pipes */
-    for (int i = 0; i < NUM_PIPES; i++) {
-        if (pipe(pipes[i]) == -1) {
-            perror("pipe");
-            exit(EXIT_FAILURE);
-        }
+    int pipes[PRODUCERS][2];
+    pid_t children[PRODUCERS];
+    size_t used[PRODUCERS] = {0};
+    const char *payload[PRODUCERS] = {"Producer 1 payload", "Producer 2 payload", "Producer 3 payload"};
+    int result = EXIT_FAILURE;
+    for (int i = 0; i < PRODUCERS; ++i) {
+        pipes[i][0] = pipes[i][1] = -1;
+        children[i] = -1;
     }
-
-    /* Spawn child workers to write at different delays */
-    for (int i = 0; i < NUM_PIPES; i++) {
-        pid_t pid = fork();
-        if (pid == -1) {
-            perror("fork");
-            exit(EXIT_FAILURE);
-        }
-
-        if (pid == 0) {
-            /* Child process i: write after (i + 1) seconds */
-            for (int j = 0; j < NUM_PIPES; j++) {
-                close(pipes[j][0]);
-                if (j != i) close(pipes[j][1]);
+    if (process_policy() == -1) { perror("signal policy"); goto cleanup; }
+    for (int i = 0; i < PRODUCERS; ++i) {
+        if (pipe(pipes[i]) == -1) { perror("pipe"); goto cleanup; }
+        if (nonblocking(pipes[i][0]) == -1) { perror("fcntl"); goto cleanup; }
+    }
+    if (fflush(stdout) == EOF) { perror("fflush"); goto cleanup; }
+    for (int i = 0; i < PRODUCERS; ++i) {
+        children[i] = fork();
+        if (children[i] == -1) { perror("fork"); goto cleanup; }
+        if (children[i] == 0) {
+            int failed = 0;
+            for (int j = 0; j < PRODUCERS; ++j) {
+                if (close_owned(&pipes[j][0]) == -1) failed = 1;
+                if (j != i && close_owned(&pipes[j][1]) == -1) failed = 1;
             }
-
-            sleep(i + 1);
-            char msg[64];
-            snprintf(msg, sizeof(msg), "Data from Worker %d (Pipe %d)", i + 1, i + 1);
-            if (write(pipes[i][1], msg, strlen(msg) + 1) == -1) {
-                perror("[Child] write");
+            long pacing = (long)(i+1)*100;
+            if (!failed && (delay_ms(pacing) == -1 ||
+                write_all(pipes[i][1], payload[i], strlen(payload[i])) == -1)) failed = 1;
+            if (close_owned(&pipes[i][1]) == -1) failed = 1;
+            _exit(failed ? 1 : 0);
+        }
+    }
+    for (int i = 0; i < PRODUCERS; ++i) {
+        if (close_owned(&pipes[i][1]) == -1) goto cleanup;
+    }
+    struct timespec start, now;
+    if (clock_gettime(CLOCK_MONOTONIC, &start) == -1) { perror("clock_gettime"); goto cleanup; }
+    int active = PRODUCERS;
+    while (active) {
+        if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) { perror("clock_gettime"); goto cleanup; }
+        if ((double)(now.tv_sec-start.tv_sec) + (double)(now.tv_nsec-start.tv_nsec)/1e9 >= 5.0) {
+            fprintf(stderr, "Producer stream budget expired\n"); goto cleanup;
+        }
+        struct pollfd fds[PRODUCERS];
+        for (int i = 0; i < PRODUCERS; ++i) fds[i] = (struct pollfd){pipes[i][0], POLLIN, 0};
+        int ready = poll(fds, PRODUCERS, 500);
+        if (ready == -1 && errno == EINTR) continue;
+        if (ready == -1) { perror("poll"); goto cleanup; }
+        if (ready == 0) { printf("poll idle timeout\n"); continue; }
+        for (int i = 0; i < PRODUCERS; ++i) {
+            if (pipes[i][0] == -1) continue;
+            if (fds[i].revents & (POLLERR|POLLNVAL)) {
+                fprintf(stderr, "poll descriptor error\n"); goto cleanup;
             }
-
-            close(pipes[i][1]); /* Triggers POLLHUP on parent */
-            _exit(EXIT_SUCCESS);
-        }
-    }
-
-    /* Parent Process: Configure pollfd array */
-    for (int i = 0; i < NUM_PIPES; i++) {
-        close(pipes[i][1]); /* Close unused write ends */
-
-        fds[i].fd = pipes[i][0];
-        fds[i].events = POLLIN; /* We are interested in incoming data */
-        fds[i].revents = 0;     /* Cleared by caller */
-    }
-
-    int active_fds = NUM_PIPES;
-    printf("[Parent] Monitoring %d pipes using poll()...\n\n", NUM_PIPES);
-
-    while (active_fds > 0) {
-        /* Timeout of 1200 milliseconds (1.2 seconds) */
-        printf("[Parent] Calling poll() with 1200ms timeout...\n");
-        int ready = poll(fds, NUM_PIPES, 1200);
-
-        if (ready == -1) {
-            if (errno == EINTR) continue;
-            perror("poll");
-            break;
-        } else if (ready == 0) {
-            printf("[Parent] --> poll() TIMEOUT! (No descriptors ready in this interval)\n\n");
-            continue;
-        }
-
-        printf("[Parent] --> poll() woke up! %d descriptor(s) reported events.\n", ready);
-
-        for (int i = 0; i < NUM_PIPES; i++) {
-            if (fds[i].fd == -1) continue; /* Already closed */
-
-            if (fds[i].revents & POLLIN) {
-                ssize_t n = read(fds[i].fd, buf, sizeof(buf));
+            if (!(fds[i].revents & (POLLIN|POLLHUP))) continue;
+            /* HUP is a reason to drain; only read()==0 establishes exhaustion. */
+            for (;;) {
+                unsigned char buf[128];
+                ssize_t n = read(pipes[i][0], buf, sizeof(buf));
                 if (n > 0) {
-                    printf("[Parent] [Pipe %d] Received: '%s'\n", i + 1, buf);
+                    size_t expected = strlen(payload[i]);
+                    if ((size_t)n > expected-used[i] || memcmp(buf, payload[i]+used[i], (size_t)n) != 0) {
+                        fprintf(stderr, "Producer payload mismatch/extra bytes\n"); goto cleanup;
+                    }
+                    used[i] += (size_t)n;
                 } else if (n == 0) {
-                    printf("[Parent] [Pipe %d] EOF reached.\n", i + 1);
-                    close(fds[i].fd);
-                    fds[i].fd = -1; /* Setting fd to -1 tells poll() to ignore this slot */
-                    active_fds--;
-                }
-            }
-
-            if (fds[i].revents & POLLHUP) {
-                if (fds[i].fd != -1) {
-                    printf("[Parent] [Pipe %d] POLLHUP: Writer closed end.\n", i + 1);
-                    close(fds[i].fd);
-                    fds[i].fd = -1;
-                    active_fds--;
-                }
+                    if (used[i] != strlen(payload[i])) {
+                        fprintf(stderr, "Premature producer EOF\n"); goto cleanup;
+                    }
+                    if (close_owned(&pipes[i][0]) == -1) goto cleanup;
+                    --active;
+                    printf("Producer %d: verified %zu bytes and EOF\n", i+1, used[i]);
+                    break;
+                } else if (errno == EINTR) {
+                    break; /* Recheck the outer progress budget. */
+                } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    break; /* Keep descriptor active even if HUP was also observed. */
+                } else { perror("read"); goto cleanup; }
             }
         }
-        printf("\n");
     }
-
-    for (int i = 0; i < NUM_PIPES; i++) {
-        wait(NULL);
+    for (int i = 0; i < PRODUCERS; ++i) {
+        if (finish_child(&children[i], 0) == -1) goto cleanup;
     }
-
-    printf("[Parent] poll() demo completed successfully.\n");
-    return 0;
+    result = EXIT_SUCCESS;
+cleanup:
+    for (int i = 0; i < PRODUCERS; ++i) {
+        if (close_owned(&pipes[i][0]) == -1) result = EXIT_FAILURE;
+        if (close_owned(&pipes[i][1]) == -1) result = EXIT_FAILURE;
+    }
+    for (int i = 0; i < PRODUCERS; ++i) {
+        if (finish_child(&children[i], 1) == -1) result = EXIT_FAILURE;
+    }
+    if (result == EXIT_SUCCESS) printf("poll demo completed successfully.\n");
+    return result;
 }

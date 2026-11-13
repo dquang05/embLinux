@@ -17,50 +17,37 @@ Essential principles required for system programming, file operations, and netwo
 👉 **Detailed Guide: [core_knowledge.md](core_knowledge.md)**
 
 **Key Takeaways:**
-- **Hardware Architecture & I/O Coordination**:
-  - CPU-Controller communication via **Memory-Mapped I/O (MMIO)**: device registers are mapped into the physical address space, manipulated using standard memory instructions.
-  - Three coordination mechanisms: **Polling** (busy-wait: zero latency when ready, CPU-wasteful when slow), **Interrupt-Driven** (two-tiered FLIH/Top-half and SLIH/Bottom-half, plus hybrid NAPI under high packet loads), and **Direct Memory Access (DMA)** (cycle-stealing data transfers directly between device and RAM without CPU intervention).
-- **Two-Tier Buffering Architecture**:
-  - **User-space (`stdio`) buffering**: Reduces system call overhead (`_IONBF`, `_IOLBF`, `_IOFBF`). Managed by `setvbuf()`, flushed with `fflush()`. Be aware of output reordering when mixing `printf()` and `write()`.
-  - **Kernel Buffer Cache (Page Cache)**: Optimizes disk I/O through delayed writes and kernel dirty page flusher threads.
-- **Disk Synchronization & Data/File Integrity**:
-  - **File Integrity** (`fsync()`, `O_SYNC` flag): Guarantees both data content and all filesystem metadata (including timestamps) are committed to storage.
-  - **Data Integrity** (`fdatasync()`, `O_DSYNC` flag): Flushes only data content and essential retrieval metadata (file size, extent pointers), avoiding unnecessary disk head movement to the inode table.
-- **Four I/O Models & Readiness Semantics**:
-  - Contrasting **Blocking**, **Non-blocking** (`O_NONBLOCK`, returning `EAGAIN`/`EWOULDBLOCK`), **I/O Multiplexing**, and **Asynchronous I/O (AIO)**.
-  - SUSv3 Readiness definition: A file descriptor is **Ready** if an I/O operation on it **will not block**. Regular files are always ready. Sockets/pipes are ready for read on available data or peer shutdown (`POLLIN`, `POLLRDHUP`), and ready for write when send buffer space is available (`POLLOUT`).
-- **I/O Multiplexing: `select()`, `poll()`, and `epoll()`**:
-  - `select()`: Hardcoded `FD_SETSIZE` (1024) limit, value-result bitmasks requiring loop re-initialization, $\mathcal{O}(N)$ scaling.
-  - `poll()`: Dynamically sized `struct pollfd` array, separates requested `events` from returned `revents`, but still scales as $\mathcal{O}(N)$.
-  - `epoll` (`epoll_create1`, `epoll_ctl`, `epoll_wait`): Achieves $\mathcal{O}(1)$ active event dispatching via an in-kernel Red-Black Tree (Interest List) and a doubly linked list (Ready List).
-- **Level-Triggered (LT) vs. Edge-Triggered (ET)**:
-  - LT reports the current readiness state (repeatedly wakes up while unread data remains).
-  - ET reports state transitions $\rightarrow$ **Requires non-blocking descriptors** and an exhaustive loop draining data until `EAGAIN`.
-- **Signal & I/O Coordination**:
-  - Eliminating race conditions between signal handlers and I/O wait calls using atomic primitives (`pselect()`, `ppoll()`, `epoll_pwait()`) or the classic **Self-Pipe Trick** / `signalfd()`.
+- Hardware busy polling, interrupts and DMA have architecture/device-specific costs; MMIO is not arbitrary portable pointer access.
+- Distinguish FILE streams, descriptor operations, pipe/socket buffers, and regular-file page cache. Flush may block/fail; it is not a durability barrier.
+- fsync/fdatasync and O_SYNC/O_DSYNC have distinct synchronization scopes. File sync does not by itself persist its parent directory entry.
+- Blocking/nonblocking syscalls, readiness notification and asynchronous completion are different models. Current glibc POSIX AIO uses helper threads; io_uring is a separate kernel API.
+- select/poll report regular-file readiness conventionally; epoll usually rejects those registrations. Readiness can mean data, EOF or error and does not reserve a complete transfer. Check SO_ERROR after nonblocking-connect completion readiness.
+- select rebuilds fd_set/timeval and checks FD_SETSIZE; poll separates requested events from returned flags including HUP/ERR/NVAL. epoll has persistent interests, with operation/workload-dependent cost and finite resource limits, not universal O(1) or “always faster”.
+- LT can repeat while ready. ET old unread data alone need not re-notify; drain nonblocking to EAGAIN or retain application-ready work. Additional writes may notify while old bytes remain.
+- Atomic mask/wait operations need block-before-check discipline. Handler notification pipes need checked nonblocking setup and bounded failure/loss handling.
 
 ---
 
 ## 2. Advanced Optimizations & High-Performance Patterns
-Specialized mechanisms for maximizing throughput, mitigating bottlenecks, and managing memory in resource-constrained embedded systems.
 
 👉 **Detailed Guide: [advanced_optimizations.md](advanced_optimizations.md)**
 
 **Key Takeaways:**
-- **Direct I/O (`O_DIRECT`)**:
-  - Completely bypasses the kernel page cache to prevent double buffering in custom database engines or bulk data transfers.
-  - Enforces strict memory alignment (buffer address, file offset, data length) to multiples of the underlying block size (e.g., 4096 bytes via `posix_memalign()`).
-- **Non-blocking Sliding Flushes via `sync_file_range()`**:
-  - Flushes specific byte ranges in the background with `SYNC_FILE_RANGE_WRITE`, avoiding full-file stalls and eliminating video frame drops on embedded cameras/dashcams.
-- **Active Cache Eviction with `posix_fadvise()`**:
-  - Employs `POSIX_FADV_DONTNEED` to evict cached pages immediately after single-pass reads, preventing OOM killer triggers on embedded targets with small RAM (128MB-512MB).
-  - Uses `POSIX_FADV_SEQUENTIAL` to double the kernel's read-ahead window.
-- **Vectored I/O (`readv` / `writev`) & Zero-Copy (`sendfile`)**:
-  - Scatter-Gather I/O sends disjoint buffers (e.g., protocol header + payload) atomically in a single system call without intermediate memory concatenation.
-  - Zero-Copy transfers data directly from page cache to network interface card without user-space buffer copies.
-- **Edge-Triggered Starvation Mitigation**:
-  - Implements user-space ready queues with byte quotas (budgets) and Round-Robin servicing to prevent high-bandwidth sockets from monopolizing the event loop.
-- **Multi-Threaded Event Loop with `EPOLLONESHOT`**:
-  - Automatically disables event delivery after one worker thread receives it, preventing Thundering Herd and race conditions when multiple workers share a single `epfd`.
-- **Open File Description Semantics in `epoll`**:
-  - Epoll monitors the underlying kernel *open file description*, not the process *file descriptor*. Descriptors cloned via `dup()` or `fork()` keep the event active until all duplicate instances are closed.
+- O_DIRECT support/alignment are file/filesystem/kernel-specific; STATX_DIOALIGN can help where supported. Misalignment may fail or fall back; 4096 is not universal.
+- sync_file_range initiates/runs range writeback and can block; it is not a comprehensive durability primitive or a frame-drop guarantee.
+- posix_fadvise is advice, not immediate eviction or OOM prevention. Dirty/partial pages and filesystem support matter.
+- writev/readv reduce application concatenation, but returned byte counts can be short. Pipe atomicity, stream framing and completion are separate contracts.
+- sendfile avoids the application buffer; it does not promise a universal DMA path or physical copy count.
+- Byte quotas and retained-ready queues can bound ET work per turn without forgetting unread data.
+- EPOLLONESHOT disables a registration until checked rearm; it is not application-wide mutual exclusion.
+- Epoll keys include fd number plus OFD; duplicate references, DEL, close and stale event data require explicit lifetime management.
+
+## Prerequisites and example scope
+
+[Module 03 descriptor basics](../../../01_foundation/03_file_system/docs/2_universal_io.md),
+[Module 07 signal rules](../../../02_advanced_ipc/07_signal/docs/concepts.md),
+[Module 09 byte streams and IPC lifetime](../../../02_advanced_ipc/09_ipc_mechanisms/docs/pipes.md),
+and [Module 11 clocks/deadlines](../../11_time_and_timers/docs/concepts.md)
+provide related foundations; their learning objectives remain in those modules.
+The four existing programs are finite applications of readiness/progress rules,
+not implementations of every documented advanced technique. See the [canonical review state](../../../knowledge-index.md); review is not exhaustive verification.

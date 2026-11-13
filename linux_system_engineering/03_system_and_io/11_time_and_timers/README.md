@@ -8,8 +8,8 @@ This chapter covers time management, clocks, interval timers, and sleep mechanis
 
 - **Master Time Representations**: Understand calendar time (Epoch, `time_t`, `struct timeval`, `struct timespec`, and `Y2038`), broken-down time (`struct tm`), and thread-safe conversion APIs (`localtime_r`, `strftime`, `strptime`).
 - **Understand Kernel Software Clocks & Jiffies**: Differentiate between user CPU time and system CPU time (`times()`, `clock()`), and explore how high-resolution timers (`CONFIG_HIGH_RES_TIMERS`) decouple timer precision from software jiffy ticks.
-- **Implement Classical UNIX Timers & Sleep**: Master `setitimer()`, `alarm()`, `sleep()`, and `nanosleep()`, including timeout patterns for blocking I/O without `SA_RESTART`.
-- **Utilize Modern POSIX Clocks & Timers**: Leverage `clock_gettime()` with `CLOCK_MONOTONIC` to eliminate wall-clock drift, use `clock_nanosleep()` with `TIMER_ABSTIME`, and deploy POSIX interval timers (`timer_create()`) with signal and thread notifications (`SIGEV_SIGNAL`, `SIGEV_THREAD`).
+- **Implement Classical UNIX Timers & Sleep**: Master `setitimer()`, `alarm()`, `sleep()`, and `nanosleep()`, including signal-aware I/O timeouts and interface-specific restart behavior.
+- **Utilize Modern POSIX Clocks & Timers**: Leverage `clock_gettime()` with `CLOCK_MONOTONIC` for elapsed time resilient to realtime steps (with frequency adjustment and suspend limitations), use `clock_nanosleep()` with `TIMER_ABSTIME`, and deploy POSIX interval timers (`timer_create()`) with signal and thread notifications (`SIGEV_SIGNAL`, `SIGEV_THREAD`).
 - **Integrate Timers with Event Loops via `timerfd`**: Employ Linux-specific `timerfd_create()` and `timerfd_settime()` to monitor timers as standard file descriptors inside `epoll` event loops.
 
 ---
@@ -33,7 +33,7 @@ This chapter covers time management, clocks, interval timers, and sleep mechanis
 ├── include/                # Header definitions
 └── src/                    # Practical C source implementations
     ├── 01_calendar_and_cpu_time.c   # Wall-clock, monotonic benchmarking & CPU times
-    ├── 02_blocking_timeout_alarm.c  # Timeout on blocking system call (alarm + EINTR)
+    ├── 02_blocking_timeout_alarm.c  # Alarm + atomic pselect wait + nonblocking read
     ├── 03_posix_periodic_timer.c    # POSIX real-time timer (timer_create + overruns)
     └── 04_timerfd_epoll_loop.c      # Linux timerfd integrated with epoll event loop
 ```
@@ -68,22 +68,55 @@ make
    ```bash
    ./build/01_calendar_and_cpu_time
    ```
-   *Demonstrates thread-safe `localtime_r()`, `strftime()`, nanosecond `CLOCK_MONOTONIC` elapsed time, and kernel user/system CPU cycles via `times()` and `USER_HZ`.*
+   *Demonstrates thread-safe `localtime_r()`, `strftime()`, `CLOCK_MONOTONIC` elapsed duration, and user/system CPU accounting ticks via `times()` and `USER_HZ`.*
 
 2. **Blocking I/O Timeout with `alarm()`**:
    ```bash
    ./build/02_blocking_timeout_alarm
    ```
-   *Demonstrates interrupting a stalled `read()` syscall via `SIGALRM` and `sa_flags = 0` (no `SA_RESTART`), trapping `errno == EINTR`, and safely disarming with `alarm(0)`.*
+   *Demonstrates a one-shot alarm with SIGALRM blocked outside an atomic `pselect()` wait, a flag-only handler, and nonblocking pipe reads. Case A expects timeout; Case B verifies data before timeout. Unrelated EINTR retries retain the monotonic budget; EOF/fatal errors fail.*
 
 3. **POSIX Real-Time Interval Timer (`timer_create`)**:
    ```bash
    ./build/03_posix_periodic_timer
    ```
-   *Demonstrates dynamic timer instantiation on `CLOCK_MONOTONIC`, Real-Time Signal notification (`SIGRTMIN+1`), payload inspection via `siginfo_t.si_value`, and checking overruns via `timer_getoverrun()`.*
+   *Demonstrates `CLOCK_MONOTONIC` POSIX timer creation, SIGEV_SIGNAL (`SIGRTMIN+1`), synchronous `sigtimedwait()` acceptance, payload verification and checked `timer_getoverrun()`. Five notifications are counted; overruns are additional expirations. No asynchronous handler runs.*
 
 4. **Linux `timerfd` Event-Loop Integration (`epoll`)**:
    ```bash
    ./build/04_timerfd_epoll_loop
    ```
    *Demonstrates modern zero-signal timer polling inside an `epoll_wait()` event loop by reading 8-byte expiration counters directly from `timerfd`.*
+
+
+## Example policy and limitations
+
+These four independent Linux programs request `_GNU_SOURCE` before headers and
+build with GCC or `make CC=clang`. Direct targets and clean parallel builds depend
+on the actual output directory; directory timestamps do not trigger rebuilds.
+No header/helper framework is used. Existing ignored binaries may be stale;
+validation builds and runs use fresh temporary copies.
+
+Programs 02/03 save and establish signal masks/dispositions, reject pre-existing
+pending selected signals, and assume a single thread and no outside sender using
+the demo signal. Program 02 owns/replaces the process alarm. Late owned
+notifications are consumed while blocked before restoring state. If notification
+cleanup is uncertain, the selected signal remains blocked until process exit.
+Program 03 uses relative signal waits (up to two seconds each) with a checked
+five-second monotonic budget; these are not hard realtime overall deadlines.
+Program 02 has a three-second checked budget per case and Program 04 a
+five-second checked budget. Scheduler delays and blocked stdout may extend exit;
+use an external supervisor timeout when testing. Error and cleanup failures
+return nonzero and suppress success banners. On Linux a failed close is not retried.
+
+Nanosecond fields specify representation, not nanosecond clock accuracy or wakeup
+latency. MONOTONIC is nondecreasing, frequency-adjusted, and excludes suspend;
+BOOTTIME includes suspend. Each timer API supports a specific clock subset.
+Timer counts are bounded by kernel/descriptor/resource limits, and POSIX signal
+timers may overrun with at most one pending signal per timer. The notes discuss
+CPU clocks, sleep and thread notification APIs beyond the four demonstrations;
+no dedicated program is required for every API.
+
+See the [canonical review state](../../knowledge-index.md); review is not exhaustive verification.
+Compilation and selected runs do not establish exhaustive correctness or
+cross-architecture/libc/kernel guarantees.

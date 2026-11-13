@@ -12,7 +12,7 @@ Every computer system balances two fundamental workloads: **Computation** and **
 - **Port I/O (Isolated I/O)**: The CPU uses dedicated machine instructions (e.g., `in` and `out` on x86 architectures) to address a distinct hardware I/O port address space separate from physical RAM.
 - **Memory-Mapped I/O (MMIO - Modern Standard)**:
   - Device controller registers are mapped directly into physical system memory address space.
-  - The CPU communicates with hardware peripherals using standard load/store memory instructions (`MOV`, pointer dereferencing). This offers superior bandwidth, simplifies driver code, and integrates cleanly with paging and DMA subsystems.
+  - The CPU accesses device registers through an architecture-specific mapped interface. Driver accessors, ordering/barriers and device rules matter; arbitrary user-space pointer dereferencing is not a portable MMIO recipe.
 - **Four Standard Registers of a Device Controller**:
   1. `data-in`: Read by the host to receive input data from the hardware.
   2. `data-out`: Written by the host to transmit output data to the hardware.
@@ -20,26 +20,17 @@ Every computer system balances two fundamental workloads: **Computation** and **
   4. `control`: Written by the host to issue commands, set duplex mode, or configure device parameters.
 
 ### 1.2 Three I/O Coordination Mechanisms
-```
-+-----------------------------------------------------------------------------------+
-| Polling (Busy-Waiting)  | Interrupt-Driven I/O         | Direct Memory Access (DMA) |
-+-------------------------+------------------------------+----------------------------+
-| Host continuously reads | Controller asserts an IRQ    | DMA Controller transfers   |
-| the controller status   | line when data is ready; CPU | blocks of data directly    |
-| register in a tight     | saves state and invokes an   | between device and RAM.    |
-| loop until 'busy' is 0. | Interrupt Service Routine.   | Host CPU is interrupted    |
-| Zero latency when data  | Two-tier handling: Top-half  | only once after the entire |
-| is immediately ready;   | (FLIH) and Bottom-half (SLIH)| multi-kilobyte block is    |
-| wastes CPU cycles when  | Hybrid NAPI: interrupts on   | transferred, using bus     |
-| hardware is slow.       | low load, polling on floods. | Cycle Stealing.            |
-+-----------------------------------------------------------------------------------+
-```
+| Mechanism | Coordination | Costs and qualifications |
+| --- | --- | --- |
+| Hardware busy polling | Repeated device-status reads | Consumes CPU; detection latency depends on polling/access cost, never universally zero |
+| Interrupt-driven I/O | Device interrupts, deferred work as appropriate | Interrupt/deferred-work architecture and NAPI policies depend on device/kernel |
+| DMA | Device/controller moves data to/from memory | CPU still configures transfers and handles completion/coherency; number of interrupts is not universally one |
 
 ---
 
 ## 2. Linux Two-Tier Buffering Architecture
 
-When a C application writes to or reads from a file, pipe, or socket, data travels through two distinct buffering layers:
+The following diagram is for **buffered regular-file I/O through a libc stream**. Direct `read`/`write` bypass libc buffering. Pipes use kernel pipe buffers; sockets use transport buffers, not this disk page-cache pipeline. `FILE *` is a stream wrapper, while an fd names an open file description.
 
 ```
 +--------------------------------------------------------------------+
@@ -61,39 +52,56 @@ When a C application writes to or reads from a file, pipe, or socket, data trave
 ```
 
 ### 2.1 User-Space Buffering (`stdio`)
-- **Primary Goal**: Minimize user-to-kernel context switches by aggregating small I/O operations into larger contiguous blocks.
+- **Primary Goal**: Reduce syscall transitions by aggregating small I/O operations into larger contiguous blocks.
 - **Three Buffering Modes (`setvbuf`)**:
   - `_IONBF` (Unbuffered): Operations are immediately passed to system calls (Default for `stderr`).
   - `_IOLBF` (Line-buffered): Data is buffered until a newline `\n` is encountered or buffer capacity is reached (Default for terminal `stdout`).
-  - `_IOFBF` (Fully-buffered): Flushed only when the internal buffer is completely full (Default for regular disk files, pipes, and sockets; typically 4096 or 8192 bytes).
+  - `_IOFBF` (Fully-buffered): May flush at capacity, on checked `fflush`/`fclose`, or normal `exit`; it is typically used for nonterminal streams. Exact sizes/defaults depend on the implementation.
 - **Core Functions**:
   - `setvbuf(FILE *stream, char *buf, int mode, size_t size)`: Configures buffering; must be invoked before any I/O on the stream.
-  - `fflush(FILE *stream)`: Forces unwritten data in the `stdio` buffer into the **Kernel Page Cache** (does not guarantee physical disk writes).
-  - `fileno(FILE *stream)`: Extracts the underlying file descriptor integer (`fd`).
-  - `fdopen(int fd, const char *mode)`: Creates a `FILE*` stream wrapper around an open descriptor (common when using `fprintf` over sockets).
-- **Classic Output Ordering Pitfall**:
-  - When redirecting `stdout` to a file (making it fully-buffered), calling `printf("A\n"); write(STDOUT_FILENO, "B\n", 2);` writes `"B\nA\n"` to the file because `write()` directly enters the kernel while `printf()` remains buffered in user space.
+  - `fflush(FILE *stream)`: Submits buffered stream output to its underlying descriptor (may block/fail); only a buffered regular file normally enters the page cache. It is not a persistence barrier.
+  - `fileno(FILE *stream)`: Borrows the underlying descriptor (`fd`); it does not duplicate it. Do not independently close it while the stream owns it.
+  - `fdopen(int fd, const char *mode)`: Creates a `FILE*` wrapper without duplicating the descriptor. On success `fclose()` closes it; on failure the caller still owns the fd. Modes must be compatible with the descriptor.
+- **Mixed-handle pitfall**: For fully buffered redirected stdout, `printf("A\n"); write(STDOUT_FILENO, "B\n", 2);` can appear to produce B then A, but uncoordinated stream/descriptor access is not a portable output-order contract. Coordinate linked handles before switching; input/positioned streams have additional positioning rules.
+
+A deterministic standalone output fragment (inside `main`, with `<stdio.h>`, `<unistd.h>`, `<errno.h>` included) uses checked stream flush before descriptor output. It assumes no other writer/repositioning and leaves stdout ownership with the runtime:
+
+```c
+if (printf("A\n") < 0 || fflush(stdout) == EOF) return 1;
+const char bytes[] = "B\n";
+size_t sent = 0;
+while (sent < sizeof(bytes) - 1) {
+    ssize_t n = write(STDOUT_FILENO, bytes + sent, sizeof(bytes) - 1 - sent);
+    if (n == -1 && errno == EINTR) continue;
+    if (n <= 0) return 1;
+    sent += (size_t)n;
+}
+```
+
+On success the fragment submits A then B; flushing is not a storage persistence barrier. Prefer using one I/O interface per stream where possible. See [GNU libc linked channels](https://sourceware.org/glibc/manual/2.26/html_node/Linked-Channels.html), [fdopen(3)](https://man7.org/linux/man-pages/man3/fdopen.3.html) and the [early FILE/fd bridge](../../../01_foundation/03_file_system/docs/2_universal_io.md).
 
 ### 2.2 Kernel-Space Buffering (Page Cache)
-- System call `write()` returns immediately after copying data from user buffers into Kernel Page Cache. The modified page is marked as a **Dirty Page**.
-- Kernel background flusher threads (`pdflush`, `flusher`) flush dirty pages to storage periodically (e.g., every 30 seconds or when dirty ratios exceed memory thresholds).
+- A buffered regular-file write commonly dirties page-cache pages, but may block for allocation, throttling, writeback or synchronization. Positive short writes and errors remain possible; return does not by itself imply storage durability.
+- Kernel flusher/writeback policies depend on configuration, filesystem and pressure; no fixed latency follows from this overview.
 
 ---
 
 ## 3. Storage Synchronization: Data Integrity vs. File Integrity
 
 POSIX and Linux distinguish two levels of persistence guarantees when writing to persistent storage:
-1. **Synchronized I/O Data Integrity**: Ensures that the file's data bytes and the *minimum essential metadata required to retrieve that data* (e.g., file size, block/extent pointers) are committed to physical media. Non-essential metadata (`st_atime`, `st_mtime`) are omitted.
-2. **Synchronized I/O File Integrity**: Guarantees that *all* file data and *all* metadata attributes (including timestamps) are written to physical media.
+1. **Synchronized I/O Data Integrity**: Ensures that the file's data bytes and the *minimum essential metadata required to retrieve that data* (e.g., file size, block/extent pointers) are committed to physical media. Metadata unnecessary for subsequent retrieval need not be synchronized.
+2. **Synchronized I/O File Integrity**: Synchronizes file data and associated file metadata (including timestamps), subject to filesystem/device contracts and checked error results. This is not a guarantee for every filesystem object.
 
 ### 3.1 Comparison of Synchronization APIs
 | API / Flag | Scope | Integrity Level | Execution Behavior |
 | :--- | :--- | :--- | :--- |
 | **`fsync(fd)`** | Single file | **File Integrity** | Blocks until all file data and full inode metadata are persisted to media. |
-| **`fdatasync(fd)`** | Single file | **Data Integrity** | Flushes data and critical extent metadata; saves an extra disk head seek to the inode table. |
-| **`sync()`** | Entire OS | System-wide | Queues all dirty buffers across the filesystem for immediate writeout. |
-| **`O_SYNC`** | Open flag | **File Integrity** | Every `write()` call implicitly performs an `fsync()` before returning. |
-| **`O_DSYNC`** | Open flag | **Data Integrity** | Every `write()` call implicitly performs an `fdatasync()` before returning. |
+| **`fdatasync(fd)`** | Single file | **Data Integrity** | Synchronizes data plus retrieval-critical metadata (for example an updated file size); no universal hardware-latency saving. |
+| **`sync()`** | Entire OS | System-wide | Linux waits for system-wide filesystem data/metadata writeback; POSIX historically permits merely scheduling. Avoid a global sync experiment here. |
+| **`O_SYNC`** | Open flag | **File Integrity** | Writes have synchronized file-integrity completion semantics; not necessarily a literal fsync call. |
+| **`O_DSYNC`** | Open flag | **Data Integrity** | Writes have synchronized data-integrity completion semantics; not necessarily a literal fdatasync call. |
+
+A successful file `fsync` does not necessarily persist its directory entry. Where creation/rename durability is required, synchronize the appropriate parent directory separately and check errors; filesystem/device guarantees still matter. Neither API justifies a universal disk-seek or power-loss claim.
 
 ---
 
@@ -113,13 +121,15 @@ POSIX and Linux distinguish two levels of persistence guarantees when writing to
    Process ---> [ epoll_wait()        ] ---------------------> (Sleep until ANY fd is ready)
                                                                        | FD ready
    Process <--- [ Returns ready FDs    ] <---------------------+ (Wake up)
-   Process ---> [ read(fd)            ] ---------------------> Non-blocking read.
+   Process ---> [ read(fd)            ] ---------------------> Nonblocking read if the application configured that mode; readiness itself does not change flags.
 
 4. Asynchronous I/O (POSIX AIO / io_uring):
-   Process ---> [ aio_read()          ] ---> Kernel initiates transfer & returns immediately.
+   Process ---> [ aio_read()          ] ---> Request submitted (check submission result).
    Process continues other execution...
-   Process <--- [ Signal / Completion  ] <--- Notified when data is ALREADY in user buffer.
+   Process <--- [ Signal / Completion  ] <--- Completion result reports bytes/error; success is not inferred from submission.
 ```
+
+POSIX AIO is an asynchronous **completion API**; the current Linux/glibc implementation uses user-space helper threads. Linux io_uring is a distinct kernel submission/completion interface. Check submission and completion separately. These differ from readiness notification, after which the application still performs I/O. No io_uring example is required here.
 
 ---
 
@@ -127,19 +137,21 @@ POSIX and Linux distinguish two levels of persistence guarantees when writing to
 
 According to SUSv3: A file descriptor is considered **Ready** if an I/O operation on it **will not block**, regardless of whether data is actually transferred.
 
-- **Regular Files**: Always reported as ready for reading and writing (`POLLIN | POLLOUT`) because file operations access the in-memory Page Cache directly and do not wait in device wait queues. Therefore, **I/O multiplexing is never used for regular files**.
+- **Regular Files**: select/poll conventionally report immediate readiness, including at EOF; this does not guarantee cache residency or low storage latency. Linux epoll generally rejects regular-file registration with `EPERM`. Choose the API by object type; readiness APIs are not disk-completion interfaces.
 - **Sockets and Pipes**:
   - **Readable (`POLLIN` / `EPOLLIN`)**:
     - Data is present in the socket receive buffer.
-    - A listening socket has a pending connection available (`accept()` will not block).
-    - Peer closed its write half (`shutdown(SHUT_WR)` or `close()`): `read()` immediately returns `0` (EOF).
+    - A listening socket can have a pending connection; readiness can become stale, so nonblocking accept/I/O needs EAGAIN handling.
+    - After peer write shutdown/close, queued bytes remain readable before read returns zero. A pipe reaches EOF after all writer references close **and** buffered bytes are exhausted. HUP and data may coexist.
   - **Writable (`POLLOUT` / `EPOLLOUT`)**:
     - Sufficient space exists in the socket send buffer.
-    - A non-blocking `connect()` call completed the 3-way TCP handshake.
+    - A nonblocking connect has reached a completion/error condition; inspect `getsockopt(SOL_SOCKET, SO_ERROR)` before declaring success.
   - **Hangup & Errors**:
     - `POLLRDHUP` / `EPOLLRDHUP` (Linux 2.6.17+): Peer closed connection or shut down writing.
     - `POLLHUP` / `EPOLLHUP`: Hangup occurred on the channel.
     - `POLLERR` / `EPOLLERR`: Asynchronous error condition detected (e.g., TCP RST).
+
+Readiness is an observation, not reserved data/capacity: another consumer or a state change can invalidate it. Writable readiness does not promise an entire large write; handle short progress, EAGAIN, EINTR and errors. Even readiness-driven nonblocking syscalls are synchronous calls, not asynchronous completions.
 
 ---
 
@@ -148,24 +160,24 @@ According to SUSv3: A file descriptor is considered **Ready** if an I/O operatio
 ### 6.1 Architectural Differences
 | Feature | `select()` | `poll()` | `epoll()` |
 | :--- | :--- | :--- | :--- |
-| **Max Descriptors** | Capped by `FD_SETSIZE` (1024) | Uncapped (dynamic array size) | Uncapped (governed by kernel memory) |
+| **Max Descriptors** | Capped by `FD_SETSIZE` (1024) | Dynamic array, bounded by process/system limits | Bounded by descriptor/watch/memory limits |
 | **Data Structure** | Bitmasks (`fd_set`) | Array of `struct pollfd` | Red-Black Tree + Ready Doubly Linked List |
 | **Parameter Passing**| Value-result (overwritten by kernel; requires loop re-initialization) | Separate `events` (in) and `revents` (out) | Configured once via `epoll_ctl()`; wait via `epoll_wait()` |
-| **Time Complexity** | $\mathcal{O}(N)$ (scans 0 to `max_fd`) | $\mathcal{O}(N)$ (scans input array) | $\mathcal{O}(1)$ per active event |
+| **Time Complexity** | $\mathcal{O}(N)$ (scans 0 to `max_fd`) | $\mathcal{O}(N)$ (scans input array) | Persistent interests; costs depend on operation and ready set |
 | **Notification Mode**| Level-Triggered only | Level-Triggered only | Both Level-Triggered and Edge-Triggered |
-| **Invalid FD Report**| Returns `-1` with `EBADF` | Flags `POLLNVAL` on exact element | Automatically deregistered upon `close()` |
+| **Invalid FD Report**| Returns `-1` with `EBADF` | Flags `POLLNVAL` on exact element | Depends on duplicate OFD references; explicit DEL may be needed |
 
 ### 6.2 Why `select()` and `poll()` Fail to Scale (The C10K Bottleneck)
 1. **Memory Copy Overhead**: Every call transfers data structures describing all $N$ descriptors from user space to kernel space and back.
 2. **Kernel Iteration Cost**: The kernel must traverse all $N$ descriptors to register with wait queues and poll device states.
 3. **User-Space Scanning Overhead**: After the call returns, user space must loop over all $N$ descriptors to test which ones are ready.
-$\rightarrow$ At 10,000 connections with only 2 active events, `select`/`poll` waste 99% of CPU time scanning idle descriptors.
+$\rightarrow$ Scanning many idle descriptors can matter, but a descriptor count does not imply a CPU percentage. epoll avoids resubmitting/scanning the complete interest list per wait; registration, ready-event delivery and user dispatch have different costs. Workload, ready fraction, churn and implementation matter; epoll is not always faster.
 
 ---
 
 ## 7. The Linux `epoll` API
 
-`epoll` solves the C10K problem by **recording an in-kernel Interest List across calls**, dispatching only ready descriptors via a dedicated **Ready List**.
+`epoll` can scale well with many mostly idle descriptors by **recording an in-kernel Interest List across calls**, dispatching only ready descriptors via a dedicated **Ready List**.
 
 ### 7.1 Core System Calls
 ```c
@@ -208,15 +220,15 @@ Scenario: 100 bytes of data arrive at a socket. The application reads only 20 by
 - Level-Triggered (Default):
   Kernel check: "80 bytes remain in buffer" -> Next epoll_wait() immediately returns READY again.
 - Edge-Triggered (EPOLLET):
-  Kernel reports only when the state TRANSITIONS (from empty to non-empty).
-  Since no new data arrived after the partial read, epoll_wait() BLOCKS INDEFINITELY!
-  The remaining 80 bytes are stuck unhandled!
+  Old unread bytes alone do not guarantee another event. A wait may time out
+  or stall if the application forgets that the descriptor remains ready.
+  Additional activity (including writes while data remains) may notify again.
 ```
 
 ### 8.1 The Canonical Non-Blocking Edge-Triggered Loop Pattern
-To safely use `EPOLLET`, applications **must adhere to two mandatory rules**:
-1. All monitored file descriptors **must be set to Non-blocking mode (`O_NONBLOCK`)**.
-2. When notified, the program **must loop over `read()` or `write()` until it fails with `EAGAIN` or `EWOULDBLOCK`**.
+A common robust `EPOLLET` policy is:
+1. Configure data descriptors for nonblocking I/O so draining cannot stall the dispatcher.
+2. Service until EAGAIN/EWOULDBLOCK or retain application-ready state for later service. With byte quotas, keep undrained descriptors in a ready queue; do not simply wait for a new edge. Stop write service when the application output queue is empty.
 
 ```c
 // Canonical read loop for EPOLLET:
@@ -227,8 +239,9 @@ while (1) {
             // All available kernel buffer data drained; safe to resume epoll_wait()
             break;
         }
+        if (errno == EINTR) continue;
         perror("read error");
-        close(fd);
+        close(fd); /* Also retire its registration/application state. */
         break;
     } else if (bytes_read == 0) {
         // Peer disconnected cleanly (EOF)
@@ -248,15 +261,53 @@ When an application monitors both signals (`SIGINT`, `SIGTERM`) and I/O descript
 - If a signal arrives *after* checking a termination flag but *before* calling `select()` / `epoll_wait()`, the call blocks indefinitely and the signal event is lost.
 
 ### 9.2 Atomic Waiting Primitives (`pselect`, `ppoll`, `epoll_pwait`)
-These system calls atomically unmask signals and enter the kernel sleep state in a single step:
+Keep managed signals blocked **before** checking shared notification state. Build
+a wait mask that permits the desired delivery. `pselect`, `ppoll` or `epoll_pwait`
+atomically installs that temporary mask during its wait and restores the old
+mask on return. Recheck state after EINTR; an unrelated signal is not evidence of
+the event being awaited. Installing a handler alone does not unblock a signal.
+Threaded applications need a deliberate per-thread mask policy.
+
 ```c
-int epoll_pwait(int epfd, struct epoll_event *events, int maxevents, 
+int epoll_pwait(int epfd, struct epoll_event *events, int maxevents,
                 int timeout, const sigset_t *sigmask);
 ```
 
 ### 9.3 The Self-Pipe Trick (and `signalfd`)
-- Create a non-blocking pipe: `pipe(pfd)`.
-- Register read end `pfd[0]` with `epoll` or `select`.
-- In the signal handler, invoke an async-signal-safe write: `write(pfd[1], "x", 1);`.
-- `epoll_wait()` unblocks seamlessly as if handling standard I/O!
-- *On modern Linux systems, `signalfd()` provides a cleaner mechanism by creating a dedicated file descriptor for receiving signals directly.*
+
+A plain `pipe(pfd)` is blocking. Before exposing its write end to a handler, set
+**both** ends nonblocking with checked F_GETFL/F_SETFL preserving flags, and set
+close-on-exec with checked F_GETFD/F_SETFD (or Linux pipe2 with O_NONBLOCK and
+O_CLOEXEC). Keep descriptor ownership stable while handlers can run.
+
+The handler saves errno, sets a small sig_atomic_t state flag and attempts one
+bounded async-signal-safe write. A full pipe (EAGAIN) must never block/retry in
+the handler; the pipe already carries a wakeup, while a sticky state/loss flag
+preserves the application-level indication. Other write failures need a bounded
+fallback such as periodic main-loop state checks; do not promise one byte for
+every signal. Standard signals can coalesce before delivery.
+
+Main monitors/drains the read end, checks flags and performs all formatting.
+Block the managed signals before tearing down handler-visible descriptors.
+Linux signalfd is another option: block its selected signals in all relevant
+threads and accept notifications synchronously through its fd. It does not make
+standard signals queue or turn readiness into completed work.
+
+For full fundamentals see [Module 07](../../../02_advanced_ipc/07_signal/docs/concepts.md)
+and for the atomic alarm wait see [Module 11](../../11_time_and_timers/docs/concepts.md).
+These are cross-references, not a new self-pipe program.
+
+### 9.4 Contracts and example limits
+
+[read](https://man7.org/linux/man-pages/man2/read.2.html),
+[poll](https://man7.org/linux/man-pages/man2/poll.2.html),
+[select](https://man7.org/linux/man-pages/man2/select.2.html),
+[epoll](https://man7.org/linux/man-pages/man7/epoll.7.html),
+[fsync](https://man7.org/linux/man-pages/man2/fsync.2.html),
+[AIO](https://man7.org/linux/man-pages/man7/aio.7.html).
+
+The four finite sources validate known bytes, not arbitrary text. Programs 02/03
+check a five-second progress budget in their outer loops, independently of idle
+wait timeouts. Scheduler delays, synchronous stdout, blocking child waits and
+Program 01's initial blocking read still need an external supervisor deadline.
+No deterministic realtime or production server guarantee follows.

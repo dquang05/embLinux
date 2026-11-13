@@ -5,9 +5,9 @@
 - Deeply understand Linux Two-Tier Buffering: User-space (`stdio`) buffering vs. Kernel Buffer Cache (Page Cache), and avoid classic pitfalls like mixing `printf()` with `write()`.
 - Distinguish Synchronized I/O Data Integrity (`fdatasync()`, `O_DSYNC`) from File Integrity (`fsync()`, `O_SYNC`), and master fine-grained sliding flushes using `sync_file_range()`.
 - Understand the 4 standard I/O models: Blocking, Non-blocking (`O_NONBLOCK`), I/O Multiplexing, and Asynchronous I/O (AIO).
-- Compare and contrast I/O Multiplexing primitives: `select()`, `poll()`, and `epoll()`, understanding their algorithmic complexities ($\mathcal{O}(N)$ vs. $\mathcal{O}(1)$) and kernel data structures.
+- Compare and contrast I/O Multiplexing primitives: `select()`, `poll()`, and `epoll()`, understanding operation/workload-dependent costs and kernel interest/ready structures.
 - Master `epoll` architecture: Level-Triggered (LT) vs. Edge-Triggered (ET), implementing the canonical non-blocking loop with `EAGAIN` handling and preventing starvation.
-- Implement robust multi-threaded server architectures using `EPOLLONESHOT` and resolve Signal-I/O race conditions using `epoll_pwait()` and the Self-Pipe Trick / `signalfd`.
+- Understand registration rearming and application ownership in multi-threaded architectures using `EPOLLONESHOT`, and study signal/I/O coordination using `epoll_pwait()` and the Self-Pipe Trick / `signalfd`.
 - Apply specialized high-performance I/O optimizations: Direct I/O (`O_DIRECT`) memory alignment, cache tuning with `posix_fadvise()`, and Vectored I/O (`readv`/`writev`).
 
 ## References
@@ -59,3 +59,51 @@ All binaries will be built into the `build/` directory with strict compiler flag
 ```bash
 make clean
 ```
+
+
+## Protocols, failure policy and limits
+
+All four independent sources request POSIX.1-2008; no shared helper/header is
+added. `make CC=clang`, direct targets and clean parallel builds are supported by
+order-only build-directory prerequisites. Build/test in a fresh temporary copy
+when preserving the existing ignored build artifacts.
+
+- **01:** A small ACK pipe separates phases. First, a blocking descriptor reads
+  the exact first payload. The writer then holds its data end open while waiting
+  for permission, so the parent's nonblocking probe genuinely returns EAGAIN.
+  After ACK, two 128-byte blocks (A then B) form a 256-byte stream; all bytes and
+  EOF are validated regardless of read/write chunk boundaries. A checked relative
+  nanosleep only paces display and resumes its remainder on EINTR; it never
+  publishes data or establishes a message boundary. Poll avoids busy waiting.
+- **02:** select monitors two nonblocking producer streams, checks FD_SETSIZE
+  before FD_SET, reconstructs fd_set and the 1.5s per-iteration idle timeout, and
+  validates each fixed payload through EOF. A separate five-second loop budget
+  is a laboratory limit, not a reinterpretation of select's relative timeout.
+- **03:** poll monitors three nonblocking producer streams; POLLIN or HUP triggers
+  draining, and only validated EOF retires a stream. ERR/NVAL fail accurately;
+  HUP may coexist with unread data. The outer loop checks a five-second budget.
+- **04:** One owned pipe demonstrates LT repeated readiness, then ET's lack of a
+  guaranteed repeat for old unread data and nonblocking drain to EAGAIN. A timeout
+  in the ET probe is an observation, not a claim that future events require an
+  empty-to-nonempty transition. All ten bytes in each phase are checked.
+
+Parents normalize SIGCHLD to preserve exact-child wait ownership and ignore
+SIGPIPE so failed writes can report EPIPE. Every created child PID is tracked;
+local failure closes owned descriptors, cancels only unreaped owned children and
+reaps those exact PIDs. Exit/signal status and required cleanup errors fail the
+program; success banners require successful protocol and cleanup. Child _exit
+releases residual descriptors on child-local failure. Linux close is not retried.
+These are standalone single-threaded demonstrations, not caller-state-preserving
+libraries or a generic process supervisor. Selected blocking reads/writes/waits,
+main-flow output, scheduling/suspension and repeated signals can still delay
+termination; validate under an external timeout. Internal budgets are not hard
+realtime guarantees. Short finite payloads fit an ordinary pipe; no high-volume
+backpressure or production networking claim is made.
+
+The O_DIRECT guide's corrected private-file excerpt is opt-in and may fail on an
+unsupported filesystem/alignment; never run the earlier public-path example.
+Documentation-only hardware, storage, AIO and worker discussions do not require
+new permanent demonstrations. Curriculum sections have not been relocated.
+
+See the [canonical review state](../../knowledge-index.md); review is not exhaustive verification.
+compilation and selected tests do not prove exhaustive correctness or portability.

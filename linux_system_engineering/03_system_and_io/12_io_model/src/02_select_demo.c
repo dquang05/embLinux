@@ -1,155 +1,180 @@
-/**
- * @file 02_select_demo.c
- * @brief Demonstrates I/O Multiplexing using select().
- *
- * This demo shows:
- * 1. How to monitor multiple descriptors simultaneously using fd_set.
- * 2. How to use FD_ZERO, FD_SET, and FD_ISSET macros.
- * 3. Handling timeouts with struct timeval.
- * 4. The value-result nature of select() requiring re-initialization on each loop iteration.
- */
-
+/** Multiplexed producer byte streams, validated incrementally through EOF. */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
-#include <sys/select.h>
-#include <sys/wait.h>
 #include <string.h>
-#include <errno.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 
-#define MAX(a, b) ((a) > (b) ? (a) : (b))
+static int close_owned(int *fd) {
+    if (*fd == -1) return 0;
+    int value = *fd;
+    *fd = -1; /* Linux close is not retried, even on error. */
+    if (close(value) == -1) { perror("close"); return -1; }
+    return 0;
+}
+
+static int process_policy(void) {
+    struct sigaction a = {0};
+    if (sigemptyset(&a.sa_mask) == -1) return -1;
+    a.sa_handler = SIG_DFL;
+    if (sigaction(SIGCHLD, &a, NULL) == -1) return -1;
+    a.sa_handler = SIG_IGN;
+    return sigaction(SIGPIPE, &a, NULL);
+}
+
+static int write_all(int fd, const void *data, size_t length) {
+    const unsigned char *p = data;
+    while (length) {
+        ssize_t n = write(fd, p, length);
+        if (n == -1 && errno == EINTR) continue;
+        if (n <= 0) { if (n == 0) errno = EIO; perror("write"); return -1; }
+        p += (size_t)n;
+        length -= (size_t)n;
+    }
+    return 0;
+}
+
+/* Delay is for visible pacing, never publication or message framing. */
+static int delay_ms(long ms) {
+    struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
+    while (nanosleep(&t, &t) == -1) {
+        if (errno != EINTR) { perror("nanosleep"); return -1; }
+    }
+    return 0;
+}
+
+static int finish_child(pid_t *pid, int cancel) {
+    if (*pid <= 0) return 0;
+    int failed = 0, status;
+    if (cancel && kill(*pid, SIGKILL) == -1 && errno != ESRCH) {
+        perror("kill(owned child)"); failed = 1;
+    }
+    pid_t n;
+    do { n = waitpid(*pid, &status, 0); } while (n == -1 && errno == EINTR);
+    if (n == -1) { perror("waitpid"); return -1; }
+    *pid = -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        fprintf(stderr, "Owned child did not exit successfully\n");
+        failed = 1;
+    }
+    return failed ? -1 : 0;
+}
+
+static int nonblocking(int fd) {
+    int f = fcntl(fd, F_GETFL);
+    return f == -1 ? -1 : fcntl(fd, F_SETFL, f | O_NONBLOCK);
+}
+#include <sys/select.h>
+
+#define PRODUCERS 2
 
 int main(void) {
-    int pipe1[2];
-    int pipe2[2];
-    char buf[128];
-
-    printf("============================================================\n");
-    printf("   Demo: I/O Multiplexing with select()\n");
-    printf("============================================================\n\n");
-
-    if (pipe(pipe1) == -1 || pipe(pipe2) == -1) {
-        perror("pipe");
-        exit(EXIT_FAILURE);
+    int pipes[PRODUCERS][2];
+    pid_t children[PRODUCERS];
+    size_t used[PRODUCERS] = {0};
+    const char *payload[PRODUCERS] = {"Producer 1 payload", "Producer 2 payload"};
+    int result = EXIT_FAILURE;
+    for (int i = 0; i < PRODUCERS; ++i) {
+        pipes[i][0] = pipes[i][1] = -1;
+        children[i] = -1;
     }
-
-    pid_t pid1 = fork();
-    if (pid1 == -1) {
-        perror("fork 1");
-        exit(EXIT_FAILURE);
+    if (process_policy() == -1) { perror("signal policy"); goto cleanup; }
+    for (int i = 0; i < PRODUCERS; ++i) {
+        if (pipe(pipes[i]) == -1) { perror("pipe"); goto cleanup; }
+        if (pipes[i][0] < 0 || pipes[i][0] >= FD_SETSIZE) {
+            fprintf(stderr, "Descriptor outside FD_SETSIZE; refusing FD_SET\n"); goto cleanup;
+        }
+        if (nonblocking(pipes[i][0]) == -1) { perror("fcntl"); goto cleanup; }
     }
-
-    if (pid1 == 0) {
-        /* Child 1: Writes to pipe1 after 1 second */
-        close(pipe1[0]);
-        close(pipe2[0]);
-        close(pipe2[1]);
-
-        sleep(1);
-        const char *msg = "Message from Producer 1 (Pipe 1)";
-        if (write(pipe1[1], msg, strlen(msg) + 1) == -1) {
-            perror("[Child 1] write");
+    if (fflush(stdout) == EOF) { perror("fflush"); goto cleanup; }
+    for (int i = 0; i < PRODUCERS; ++i) {
+        children[i] = fork();
+        if (children[i] == -1) { perror("fork"); goto cleanup; }
+        if (children[i] == 0) {
+            int failed = 0;
+            for (int j = 0; j < PRODUCERS; ++j) {
+                if (close_owned(&pipes[j][0]) == -1) failed = 1;
+                if (j != i && close_owned(&pipes[j][1]) == -1) failed = 1;
+            }
+            long pacing = i == 0 ? 100 : 1800;
+            if (!failed && (delay_ms(pacing) == -1 ||
+                write_all(pipes[i][1], payload[i], strlen(payload[i])) == -1)) failed = 1;
+            if (close_owned(&pipes[i][1]) == -1) failed = 1;
+            _exit(failed ? 1 : 0);
         }
-        close(pipe1[1]);
-        _exit(EXIT_SUCCESS);
     }
-
-    pid_t pid2 = fork();
-    if (pid2 == -1) {
-        perror("fork 2");
-        exit(EXIT_FAILURE);
+    for (int i = 0; i < PRODUCERS; ++i) {
+        if (close_owned(&pipes[i][1]) == -1) goto cleanup;
     }
-
-    if (pid2 == 0) {
-        /* Child 2: Writes to pipe2 after 3 seconds */
-        close(pipe1[0]);
-        close(pipe1[1]);
-        close(pipe2[0]);
-
-        sleep(3);
-        const char *msg = "Message from Producer 2 (Pipe 2)";
-        if (write(pipe2[1], msg, strlen(msg) + 1) == -1) {
-            perror("[Child 2] write");
+    struct timespec start, now;
+    if (clock_gettime(CLOCK_MONOTONIC, &start) == -1) { perror("clock_gettime"); goto cleanup; }
+    int active = PRODUCERS;
+    while (active) {
+        if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) { perror("clock_gettime"); goto cleanup; }
+        if ((double)(now.tv_sec-start.tv_sec) + (double)(now.tv_nsec-start.tv_nsec)/1e9 >= 5.0) {
+            fprintf(stderr, "Producer stream budget expired\n"); goto cleanup;
         }
-        close(pipe2[1]);
-        _exit(EXIT_SUCCESS);
-    }
-
-    /* Parent Process: Monitors both pipe1[0] and pipe2[0] */
-    close(pipe1[1]);
-    close(pipe2[1]);
-
-    int p1_open = 1;
-    int p2_open = 1;
-
-    printf("[Parent] Monitoring Pipe 1 (fd %d) and Pipe 2 (fd %d)...\n\n",
-           pipe1[0], pipe2[0]);
-
-    while (p1_open || p2_open) {
-        fd_set read_fds;
-        FD_ZERO(&read_fds);
-
-        int max_fd = -1;
-        if (p1_open) {
-            FD_SET(pipe1[0], &read_fds);
-            max_fd = MAX(max_fd, pipe1[0]);
+        fd_set ready_set;
+        FD_ZERO(&ready_set);
+        int maximum = -1;
+        for (int i = 0; i < PRODUCERS; ++i) {
+            if (pipes[i][0] == -1) continue;
+            if (pipes[i][0] < 0 || pipes[i][0] >= FD_SETSIZE) {
+                fprintf(stderr, "Descriptor outside FD_SETSIZE\n"); goto cleanup;
+            }
+            FD_SET(pipes[i][0], &ready_set);
+            if (pipes[i][0] > maximum) maximum = pipes[i][0];
         }
-        if (p2_open) {
-            FD_SET(pipe2[0], &read_fds);
-            max_fd = MAX(max_fd, pipe2[0]);
-        }
-
-        /* 
-         * Set timeout to 1.5 seconds.
-         * NOTE: select() modifies timeval on Linux, so we must reset it each loop!
-         */
-        struct timeval timeout;
-        timeout.tv_sec = 1;
-        timeout.tv_usec = 500000; /* 1.5s */
-
-        printf("[Parent] Calling select() with 1.5s timeout...\n");
-        int ready = select(max_fd + 1, &read_fds, NULL, NULL, &timeout);
-
-        if (ready == -1) {
-            if (errno == EINTR) continue; /* Interrupted by signal */
-            perror("select");
-            break;
-        } else if (ready == 0) {
-            printf("[Parent] --> select() TIMEOUT! (No descriptors ready in this interval)\n\n");
-            continue;
-        }
-
-        printf("[Parent] --> select() woke up! %d descriptor(s) ready.\n", ready);
-
-        /* Inspect Pipe 1 */
-        if (p1_open && FD_ISSET(pipe1[0], &read_fds)) {
-            ssize_t n = read(pipe1[0], buf, sizeof(buf));
-            if (n > 0) {
-                printf("[Parent] Read from Pipe 1: '%s'\n", buf);
-            } else if (n == 0) {
-                printf("[Parent] Pipe 1 closed (EOF).\n");
-                close(pipe1[0]);
-                p1_open = 0;
+        /* Per-iteration idle timeout; separate five-second laboratory budget. */
+        struct timeval timeout = {1, 500000};
+        int ready = select(maximum+1, &ready_set, NULL, NULL, &timeout);
+        if (ready == -1 && errno == EINTR) continue;
+        if (ready == -1) { perror("select"); goto cleanup; }
+        if (ready == 0) { printf("select idle timeout\n"); continue; }
+        for (int i = 0; i < PRODUCERS; ++i) {
+            if (pipes[i][0] == -1 || !FD_ISSET(pipes[i][0], &ready_set)) continue;
+            for (;;) {
+                unsigned char buf[128];
+                ssize_t n = read(pipes[i][0], buf, sizeof(buf));
+                if (n > 0) {
+                    size_t expected = strlen(payload[i]);
+                    if ((size_t)n > expected-used[i] || memcmp(buf, payload[i]+used[i], (size_t)n) != 0) {
+                        fprintf(stderr, "Producer payload mismatch/extra bytes\n"); goto cleanup;
+                    }
+                    used[i] += (size_t)n;
+                } else if (n == 0) {
+                    if (used[i] != strlen(payload[i])) {
+                        fprintf(stderr, "Premature producer EOF\n"); goto cleanup;
+                    }
+                    if (close_owned(&pipes[i][0]) == -1) goto cleanup;
+                    --active;
+                    printf("Producer %d: verified %zu bytes and EOF\n", i+1, used[i]);
+                    break;
+                } else if (errno == EINTR) {
+                    break; /* Recheck the outer progress budget. */
+                } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    break; /* Keep descriptor active even if HUP was also observed. */
+                } else { perror("read"); goto cleanup; }
             }
         }
-
-        /* Inspect Pipe 2 */
-        if (p2_open && FD_ISSET(pipe2[0], &read_fds)) {
-            ssize_t n = read(pipe2[0], buf, sizeof(buf));
-            if (n > 0) {
-                printf("[Parent] Read from Pipe 2: '%s'\n", buf);
-            } else if (n == 0) {
-                printf("[Parent] Pipe 2 closed (EOF).\n");
-                close(pipe2[0]);
-                p2_open = 0;
-            }
-        }
-        printf("\n");
     }
-
-    wait(NULL);
-    wait(NULL);
-
-    printf("[Parent] select() demo completed successfully.\n");
-    return 0;
+    for (int i = 0; i < PRODUCERS; ++i) {
+        if (finish_child(&children[i], 0) == -1) goto cleanup;
+    }
+    result = EXIT_SUCCESS;
+cleanup:
+    for (int i = 0; i < PRODUCERS; ++i) {
+        if (close_owned(&pipes[i][0]) == -1) result = EXIT_FAILURE;
+        if (close_owned(&pipes[i][1]) == -1) result = EXIT_FAILURE;
+    }
+    for (int i = 0; i < PRODUCERS; ++i) {
+        if (finish_child(&children[i], 1) == -1) result = EXIT_FAILURE;
+    }
+    if (result == EXIT_SUCCESS) printf("select demo completed successfully.\n");
+    return result;
 }
