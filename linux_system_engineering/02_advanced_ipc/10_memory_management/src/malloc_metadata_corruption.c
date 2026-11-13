@@ -1,10 +1,14 @@
 /**
  * @file malloc_metadata_corruption.c
- * @brief Demonstrates how malloc() uses the space just before the returned pointer
- *        to store metadata, and how a buffer overflow corrupts this metadata,
- *        leading to a crash (SIGSEGV/SIGABRT) when free() is called.
+ * @brief INTENTIONALLY UNSAFE allocator-corruption laboratory, not an API template.
+ * Both pre-object metadata inspection and corruption below have undefined behavior
+ * in ISO C. Assumed glibc header layout depends on allocator/version/ABI; neither
+ * a particular diagnostic, signal, crash timing nor normal return is guaranteed.
+ * See README for isolated, bounded, core-disabled execution guidance. Routine
+ * acceptance compiles and reviews this file; it does not run the unsafe behavior.
  */
 
+#define _DEFAULT_SOURCE 1
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -31,9 +35,10 @@ int main(void) {
     void *new_break = sbrk(0);
     printf("[INFO] Program break after malloc: %p\n", new_break);
 
-    // The metadata (like the block size) is usually stored right before the pointer
-    // We will inspect the memory just before the pointer.
-    // Note: This relies on implementation details of glibc's malloc, but is generally true.
+    // Intentionally assume a glibc-like size word before the returned object.
+    // Computing/reading this out-of-object pointer is already ISO C UB; the
+    // later write is not the first invalid operation. Do not reuse this as introspection.
+    fprintf(stderr, "[UNSAFE] The following metadata read and write are intentional UB.\n");
     size_t *metadata_ptr = (size_t *)(ptr - sizeof(size_t));
     printf("[INFO] Metadata (Block size/Flags) before corruption: %zu (0x%zx)\n", *metadata_ptr, *metadata_ptr);
 
@@ -47,10 +52,10 @@ int main(void) {
     printf("[INFO] Metadata after corruption: %zu (0x%zx)\n", *metadata_ptr, *metadata_ptr);
 
     printf("\n[DANGER] Calling free() on the corrupted pointer. This will likely crash the program...\n");
-    // This free() call should trigger a glibc memory corruption abort or SIGSEGV
+    // A fault, abort, another outcome or no immediate crash are all possible.
     free(ptr);
 
-    printf("[SUCCESS] If you see this, the program didn't crash (rare, depending on libc).\n");
+    printf("[UNSAFE] Returning normally would not make the invalid accesses defined.\n");
 
     return 0;
 }

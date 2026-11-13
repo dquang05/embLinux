@@ -13,17 +13,17 @@ ifeq ($(strip $(SOURCES)),)
 all:
 	@echo "No source files found in $(SRC_DIR). Nothing to build."
 else
-all: dir $(TARGETS)
+all: $(TARGETS)
 endif
 
-dir:
-	@mkdir -p $(OBJ_DIR)
+$(OBJ_DIR):
+	@mkdir -p $@
 
 # Build each .c file into its own executable
-$(OBJ_DIR)/%: $(SRC_DIR)/%.c
+$(OBJ_DIR)/%: $(SRC_DIR)/%.c | $(OBJ_DIR)
 	$(CC) $(CFLAGS) $(LDFLAGS) $< -o $@ $(LDLIBS)
 
 clean:
 	rm -rf $(OBJ_DIR)
 
-.PHONY: all clean dir
+.PHONY: all clean

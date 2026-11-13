@@ -21,12 +21,12 @@ Essential concepts required for systems and embedded programming in C/C++ on Lin
   - The CPU operates on **Virtual Addresses**. The hardware **MMU (Memory Management Unit)** translates them into **Physical Addresses** in RAM via **Paging**.
   - **Demand Paging** and **Copy-On-Write (COW)** enable fast process initialization and optimal RAM utilization.
 - **Heap & Stack Allocation APIs**:
-  - `malloc()` and `free()` manage memory dynamically by adjusting the program break via `brk()` / `sbrk()` or using anonymous `mmap()`.
-  - Buffer overflows corrupt internal allocator metadata preceding returned pointers, triggering crashes (SIGABRT/SIGSEGV) upon `free()`.
-  - `alloca()` provides sub-nanosecond dynamic allocation on the **Stack**, automatically reclaimed when the function returns (must never be passed to `free()`).
+  - On glibc, `malloc()`/`free()` manage storage commonly obtained from the program-break heap or anonymous mappings. Layout, reuse and tunable/adaptive mapping thresholds are implementation details, not ISO C guarantees.
+  - Out-of-bounds accesses have undefined behavior and may corrupt allocator metadata or other data; detection/signal/timing is not guaranteed. The metadata lab is intentionally unsafe even during its initial pre-object read.
+  - `alloca()` is a compiler/library extension commonly using the caller's stack, reclaimed on caller return (never pass it to `free()`). It has no universal sub-nanosecond or single-instruction guarantee.
 - **Memory Mappings (`mmap`)**:
-  - Maps files or physical device addresses (e.g., `/dev/mem`) directly into process virtual memory.
-  - Sharing modes: `MAP_PRIVATE` (modifications remain local using Copy-On-Write) vs. `MAP_SHARED` (modifications are visible across processes and synced to the backing file).
+  - Creates process virtual-memory mappings, including files and anonymous memory. Device/physical-address mappings require the appropriate driver interface and permissions; ordinary mmap is not unrestricted physical-memory access.
+  - Sharing modes: `MAP_PRIVATE` (modifications remain local using Copy-On-Write) vs. `MAP_SHARED` (shared updates, with eventual writeback for file backing rather than automatic synchronous disk commit).
   - Forms the foundation for zero-copy **Memory-Mapped I/O** and high-speed Interprocess Communication (IPC).
 
 ---
@@ -38,13 +38,13 @@ Specialized techniques and kernel mechanisms applied for strict performance tuni
 
 **Key Takeaways:**
 - **Physical RAM Control & Pinning**:
-  - `mlock()` / `mlockall()`: Pins virtual memory pages into physical RAM, forbidding the kernel from paging them out to Swap. Mandatory in Real-Time (RT) systems to avoid unbounded Page Fault latency, and in cryptography to prevent leaking secret keys.
+  - `mlock()` / `mlockall()`: Successfully locked ranges are protected against swapping while locked. Useful for RT/security, but prefaulting, stack growth, COW and secret copies/suspend images need separate consideration; no universal deterministic latency or disk-disclosure guarantee follows.
   - `mincore()`: Inspects whether pages of a virtual memory region currently reside in physical RAM.
 - **Kernel Advice & Synchronization**:
-  - `madvise()` / `posix_madvise()`: Informs the kernel of expected access patterns (e.g., sequential, random, will-need, dont-need) to optimize read-ahead and page caching.
-  - `msync()`: Flushes modified dirty pages in `MAP_SHARED` mappings directly to underlying non-volatile storage (vital for database write-ahead logging).
+  - `madvise()` offers Linux advice/directions, including content-discard operations. `posix_madvise()` must preserve access semantics; glibc's POSIX_MADV_DONTNEED is a no-op. See the advanced guide for mapping-dependent discard and different error-return conventions.
+  - `msync()`: Controls mapped-file writeback; shared visibility is distinct from durability. Modern Linux MS_ASYNC does not schedule extra writeback, and successful MS_SYNC alone is not a complete transaction/power-loss guarantee. Anonymous IPC here does not require it.
   - `mprotect()`: Modifies page protection bits (`PROT_READ`, `PROT_WRITE`, `PROT_EXEC`, `PROT_NONE`) at runtime, commonly used to set up Guard Pages against stack overflows.
 - **Architectural & Kernel Allocator Considerations**:
-  - Access patterns (Row-major vs. Column-major) dramatically influence Page Fault frequency and CPU cache miss rates.
-  - **Huge Pages** (2MB / 1GB) expand TLB reach to eliminate TLB miss overhead in large-memory workloads.
+  - Row/column traversal can affect cache and TLB locality; OS page faults additionally depend on residency, working set, pressure and mapping state.
+  - **Huge Pages** (sizes depend on hardware/configuration) can increase TLB reach and reduce misses, not universally eliminate their overhead.
   - Kernel memory allocation leverages the **Buddy System** for page-level management and **SLAB/SLUB Allocators** for object caches.

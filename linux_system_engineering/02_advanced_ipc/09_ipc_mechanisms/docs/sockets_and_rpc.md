@@ -18,8 +18,8 @@ While traditional `pipe()` is strictly unidirectional (half-duplex), Linux provi
 
 int socketpair(int domain, int type, int protocol, int sv[2]);
 ```
-- **`domain`**: Must be `AF_UNIX` (or `AF_LOCAL`) on Linux.
-- **`type`**: `SOCK_STREAM` (bidirectional reliable byte-stream) or `SOCK_DGRAM` (bidirectional reliable datagrams).
+- **`domain`**: This local example uses `AF_UNIX` (or `AF_LOCAL`). Linux also supports `AF_TIPC` for socketpair since Linux 4.12; that domain is outside this lesson.
+- **`type`**: For AF_UNIX, `SOCK_STREAM` provides a byte stream, `SOCK_DGRAM` provides datagrams, and `SOCK_SEQPACKET` provides sequenced records. Linux creation flags such as `SOCK_NONBLOCK` can be combined with the type.
 - **`protocol`**: Must be `0`.
 - **`sv[2]`**: Array of two integers returning the connected file descriptors (`sv[0]` and `sv[1]`).
 
@@ -39,8 +39,8 @@ int socketpair(int domain, int type, int protocol, int sv[2]);
 
 UNIX Domain Sockets are designed specifically for IPC on the same machine:
 - **Zero Network Stack Overhead**: All communication occurs directly in kernel space buffers. No routing, IP packet encapsulation, ARP, or checksum calculations are performed.
-- **Reliable Datagrams**: Unlike UDP over network sockets, `SOCK_DGRAM` over `AF_UNIX` is **100% reliable**—packets are never dropped, corrupted, or delivered out of order.
-- **Abstract Socket Namespace** (Linux-specific): If the first byte of `sun_path` is `\0`, the socket resides purely in kernel memory and does not create an inode on the filesystem. It is automatically cleaned up when the process closes it.
+- **Reliable Datagrams**: Linux `AF_UNIX`/`SOCK_DGRAM` preserves message boundaries with reliable ordered transport, unlike UDP. Queues are finite: sends can block or fail; a too-small receive buffer can truncate/discard application data. A successful send is not acknowledgement that the peer consumed or processed the message. See [Module 08 transport semantics](../../08_socket/docs/concepts.md) and [unix(7)](https://man7.org/linux/man-pages/man7/unix.7.html).
+- **Abstract Socket Namespace** (Linux-specific): If the first byte of `sun_path` is `\0`, the socket resides purely in kernel memory and does not create an inode on the filesystem. It disappears when **all open references** to it are closed, including references inherited or passed to other processes.
 - **Capability to Pass File Descriptors**: A process can pass an open file descriptor (such as an open file, another socket, or pipe) to another process using `sendmsg()` with `SCM_RIGHTS`.
 
 ---
@@ -72,3 +72,12 @@ The table below summarizes all major IPC mechanisms in Linux:
   - **Android Binder**: Low-level IPC/RPC driver (`/dev/binder`) optimized for zero-copy IPC between Android services.
   - **gRPC**: Modern cross-platform RPC framework utilizing HTTP/2 transport and Protocol Buffers serialization.
   - **D-Bus**: Standard system bus on desktop and embedded Linux (e.g. systemd, NetworkManager) for IPC and remote object method calls.
+
+
+## 5. Bounded full-duplex request/reply example
+
+`10_socketpair_demo.c` sends a NUL-delimited command and reply, each limited to 255 data bytes plus a terminator. Each process retains one socket descriptor for both reading and writing. The sender loops over positive short writes; the receiver accumulates one byte at a time until the delimiter and validates the complete expected payload. EOF before the delimiter, oversized frames, unexpected content and syscall errors fail the protocol. A completed read is not automatically a completed frame.
+
+Nonblocking descriptors and poll use one three-second monotonic budget per frame; interrupted operations retain the budget. SIGPIPE is ignored so EPIPE reaches the checked error path. The parent checks its own protocol result and its exact child's status before printing success. The five-second child-completion watchdog is separate from frame deadlines. No generic networking library or remote listener is involved.
+
+Contracts: [socketpair(2)](https://man7.org/linux/man-pages/man2/socketpair.2.html), [unix(7)](https://man7.org/linux/man-pages/man7/unix.7.html), [read(2)](https://man7.org/linux/man-pages/man2/read.2.html).

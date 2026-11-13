@@ -8,68 +8,66 @@ This document details the fundamental memory management concepts and APIs requir
 
 ### 1.1 Memory Management Unit (MMU)
 - The **MMU** is a hardware component residing between the CPU core and physical memory.
-- The CPU program execution operates exclusively on **Virtual Addresses** (Logical Addresses). The MMU translates each virtual address into a **Physical Address** on RAM at runtime using hardware page tables.
+- In this MMU-based Linux user-space model, programs use **Virtual Addresses**. The MMU translates mapped accesses using page tables; mapping a virtual range does not alone establish that all of its pages already reside in RAM.
 - If a process attempts to access a virtual address outside its mapped address space or violates permissions (e.g., writing to read-only code segment), the MMU raises a hardware exception, translated by the Linux kernel into a `SIGSEGV` (Segmentation Fault).
 
 ### 1.2 Paging (Fixed-Size Allocation)
 - **Frames and Pages**:
   - Physical memory is partitioned into fixed-size blocks called **Frames** (Page Frames).
   - Virtual memory is divided into blocks of identical size called **Pages** (commonly 4KB on x86/ARM, though configurable on some architectures to 16KB or 64KB).
-- **Eliminating External Fragmentation**:
-  - Virtual pages do not require contiguous physical frames. Any free frame can be assigned to any virtual page, completely avoiding external fragmentation.
+- **Paging and Fragmentation**:
+  - Base virtual pages can map noncontiguous physical frames, reducing the need for contiguous physical allocations. This does not eliminate physical fragmentation for higher-order allocations such as huge pages.
   - Minor **Internal Fragmentation** remains, limited to unused space within the final allocated page of a region.
 
 ### 1.3 Demand Paging
-- Linux implements **Demand Paging** (lazy loading): pages are allocated in virtual space, but physical RAM frames are not committed until the process actually reads from or writes to that address.
+- Linux commonly uses **Demand Paging** (lazy population). A new mapping may reserve virtual space before allocating private physical pages; anonymous reads may initially use a shared zero page. Prefaulting, locking, existing file-cache pages and mapping flags can change residency before an explicit application access.
 - **Page Fault Handling Lifecycle**:
   1. CPU references a virtual address whose Page Table Entry (PTE) has its "Present" bit cleared (0).
   2. MMU raises a hardware **Page Fault** trap to the OS kernel.
   3. The kernel validates the address against the process's Virtual Memory Areas (VMAs, represented by `vm_area_struct`).
   4. If invalid, the kernel delivers `SIGSEGV` to terminate the process.
-  5. If valid, the kernel locates a free physical frame, loads page content from storage (executable file, backing file, or swap), updates the PTE with the frame number and flags, and sets the Present bit.
+  5. For a valid access, the kernel resolves the demand fault as needed: for example zero-fill anonymous memory, map an already cached page, or load file/swap contents. A page fault does not necessarily perform disk I/O. It updates the relevant mapping/protection state. COW write-protection faults are discussed separately below.
   6. The CPU restarts the faulting instruction transparently.
 
 ### 1.4 Copy-On-Write (COW)
-- When a process calls `fork()`, the kernel duplicates the parent's page tables rather than copying the entire physical RAM footprint.
-- All shared pages are marked **Read-Only** in both parent and child page tables.
-- As long as both processes only read from memory, they share the exact same physical frames.
-- When either process writes to a page:
-  1. The write triggers a Page Fault due to the read-only permission.
-  2. The kernel detects a write violation on a COW page, allocates a brand new physical frame, duplicates the 4KB contents into it, updates the faulting process's page table to point to the new frame with write permissions, and leaves the other process intact.
-  3. This makes `fork()` instantaneous even for processes consuming gigabytes of virtual memory.
+- Linux commonly implements inherited **eligible private writable mappings** with COW after `fork()`, rather than immediately copying their full contents. Page tables and other process state still require work: fork is not instantaneous or cost-free.
+- While such a physical page is shared for COW, write protection can trap the first write. The kernel may create a private copy or reuse an exclusively owned page when possible; subsequent writes to an already private writable page do not necessarily copy again.
+- Page granularity depends on the architecture and mapping (including huge pages); 4 KiB is only a common base-page example.
+- **`MAP_SHARED` retains shared-update semantics across fork.** It is not converted into private COW storage. Truly read-only mappings also do not become writable merely because an access faults.
+- This matches the process-lifecycle summary in Module 04 and the private/shared distinction in Module 09. The current `mmap_ipc_demo` demonstrates the shared case, not a measurement of physical COW page sharing.
 
 ---
 
 ## 2. Dynamic Memory Allocation APIs
 
 ### 2.1 Heap Management via `brk()` and `sbrk()`
-- The heap is a contiguous virtual memory region growing upwards from the uninitialized data segment (`.bss`).
+- A traditional program-break heap is a contiguous virtual range, often illustrated as growing upwards from `.bss`. An allocator can also use separate mappings/arenas; this diagram is not a universal layout for every allocation or ABI.
 - The upper boundary of the heap is designated as the **Program Break**.
-- System calls:
+- Program-break interfaces (libc declarations; `sbrk()` is not a separate Linux system call):
   - `int brk(void *end_data_segment);`: Sets the program break to an absolute virtual address.
   - `void *sbrk(intptr_t increment);`: Adjusts the program break by an offset (increment). Passing `0` returns the current program break.
-- Virtual memory boundary expansion does not immediately consume physical RAM; physical frames are backed lazily on first access.
+- Expanding a virtual range commonly defers data-page backing until faults; locking, prefaulting and configuration can change this. Virtual size and physical residency are distinct.
 
 ### 2.2 Heap Allocator: `malloc()` and `free()`
-- The C standard library (`glibc`) implements a user-space memory manager on top of `brk()` and `mmap()` (commonly known as *ptmalloc*).
+- On glibc, the allocator commonly obtains storage using the program-break heap and anonymous mappings (ptmalloc). ISO C specifies allocation behavior, not this implementation, its layout or its choice of kernel API.
 - **Chunk Metadata**:
-  - Every allocated block is preceded by an internal header (chunk metadata) storing the size of the chunk and state flags (such as whether the previous chunk is free or mapped).
-  - The pointer returned by `malloc(size)` points immediately *after* this metadata header.
+  - A typical glibc chunk has internal header information such as size/state flags. Layout and placement depend on allocator, version and ABI; they are not a public allocation API contract.
+  - The returned pointer designates the allocated object. Computing/reading a word before it is outside defined ISO C object bounds, even if a particular allocator happens to place a header there.
 - **Vulnerability to Metadata Corruption**:
-  - Buffer overflows (writing past the allocated block) or buffer underflows (writing before the block) overwrite the chunk size and flags.
-  - Calling `free()` on a corrupted chunk causes glibc to detect an inconsistent allocator state, aborting the process immediately with error messages like `corrupted size vs. prev_size` or raising `SIGABRT` / `SIGSEGV`.
+  - Out-of-bounds writes can corrupt allocator state or other data. Both the metadata inspection and corruption in the intentionally unsafe lab invoke undefined behavior; even the earlier read is not defined introspection.
+  - Allocator checks may diagnose some corruption, possibly at free or later, but no particular message, signal or crash timing is guaranteed. Returning without a crash does not validate the invalid accesses. Use the README unsafe-lab boundaries; do not execute that lab in routine acceptance tests.
 - **Reclaiming Behavior**:
-  - `free()` does not automatically return physical RAM to the OS. Instead, it places freed chunks into internal linked lists (*bins*, *fastbins*, *tcache*) for fast reuse in subsequent `malloc()` requests.
-  - Memory is returned to the OS via `brk()` shrinking only when a large contiguous block at the top of the heap is freed and exceeds `M_TRIM_THRESHOLD`.
+  - `free()` may keep chunks in allocator structures (such as glibc bins/tcache) for reuse; it need not return storage to the OS immediately.
+  - Depending on allocator state/tuning, storage may be returned by unmapping regions or shrinking/trimming a suitable heap range. Top-of-heap trimming thresholds are implementation parameters, not ISO C guarantees.
 
-### 2.3 Additional Standard Allocation APIs
+### 2.3 Other Allocation APIs
 - **`calloc(size_t nmemb, size_t size)`**:
   - Allocates memory for an array of `nmemb` elements and initializes all bytes to zero.
 - **`realloc(void *ptr, size_t size)`**:
-  - Resizes an allocated block. If adjacent memory cannot accommodate the expansion, it allocates a new block elsewhere, copies previous data, frees the old block, and returns the new pointer.
-- **`alloca(size_t size)`**:
-  - Allocates memory directly on the **Stack frame** by decrementing the stack pointer (`esp`/`rsp`).
-  - Allocation is instantaneous (single instruction) and automatically reclaimed when the calling function returns.
+  - For a nonzero size, resizes an allocation, possibly moving it and preserving data up to the smaller size. On allocation failure it returns NULL and leaves the original allocation valid: use a temporary pointer before replacing the owner. Avoid relying on version/standard-dependent zero-size behavior.
+- **`alloca(size_t size)` (compiler/library extension, not ISO C or POSIX)**:
+  - Commonly allocates in the caller's **stack frame** using a compiler built-in; exact instructions, alignment and stack-growth direction depend on the compiler/ABI.
+  - Its storage is automatically reclaimed when the calling function returns, but there is no universal instruction count or timing guarantee. Large allocations may require stack probes or page faults.
   - **Rules**:
     - **Never** call `free()` on pointers returned by `alloca()`.
     - Excessive allocation easily causes **Stack Overflow**, resulting in silent stack corruption or immediate process crashes.
@@ -94,7 +92,7 @@ This document details the fundamental memory management concepts and APIs requir
    - Maps a region of an opened file (`fd`) directly into virtual memory. Accessing memory corresponds to reading/writing the file.
 2. **Anonymous Mapping (`MAP_ANONYMOUS`)**:
    - Has no backing file (`fd` is set to `-1`, `offset` to `0`). The kernel provides zero-initialized memory pages.
-   - `malloc()` uses anonymous `mmap()` under the hood for large allocations exceeding `MMAP_THRESHOLD` (typically >= 128KB) to allow immediate deallocation back to the OS via `munmap()`.
+   - glibc may use anonymous mappings for large allocations. Its `M_MMAP_THRESHOLD` commonly starts at 128 KiB but can adapt or be tuned; allocator state and other settings also affect the path. Mapping-backed chunks can be released with `munmap()`. This is not a universal malloc threshold or C guarantee.
 
 ### 3.3 Sharing Attributes (`flags`)
 - **`MAP_PRIVATE`**:
@@ -102,7 +100,7 @@ This document details the fundamental memory management concepts and APIs requir
   - Primary use case: Loading shared libraries (`.so`) and executable binaries into process memory.
 - **`MAP_SHARED`**:
   - Modifications to the mapped region are visible to all processes mapping the same region.
-  - For file-backed mappings, modifications are automatically written through to the underlying storage file.
+  - For file-backed shared mappings, changes dirty the mapped file's pages and may be written back later. Shared visibility is not synchronous write-through or a durable commit. `msync(MS_SYNC)` controls mapped-file writeback completion; see the limits in the advanced guide.
   - Primary use case: High-performance shared memory IPC between related or unrelated processes.
 
 ### 3.4 Advantages of Memory-Mapped I/O

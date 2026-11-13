@@ -1,103 +1,108 @@
-/**
- * @file 02_msgq_demo.c
- * @brief Demo program for System V Message Queues in Linux System Engineering.
- *
- * This program demonstrates how to create a message queue, send messages
- * with different types, selectively receive them, and finally delete the queue.
- */
+/* System V message types: enqueue before fork, then select type 20 first. */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
+
 #include <string.h>
 #include <sys/msg.h>
-#include <sys/ipc.h>
-#include <sys/wait.h>
-#include <errno.h>
 
-#define MAX_MTEXT 1024
+/* Parent owns this exact child. Return -1 only if reaping could not be confirmed.
+ * A five-second watchdog also handles a stopped or non-progressing child.
+ * This is a teaching-example limit, not a real-time scheduling guarantee. */
+static int finish_child(pid_t pid, int abort_child) {
+    struct timespec start, now, pause = {0, 10000000};
+    int status;
+    if (clock_gettime(CLOCK_MONOTONIC, &start) == -1)
+        abort_child = 1;
+    else
+        start.tv_sec += 5;
+    while (!abort_child) {
+        pid_t got = waitpid(pid, &status, WNOHANG);
+        if (got == pid)
+            goto joined;
+        if (got == -1 && errno != EINTR) {
+            /* No child remains waitable on ECHILD: never signal a reusable PID. */
+            perror("waitpid");
+            return -1;
+        }
+        if (clock_gettime(CLOCK_MONOTONIC, &now) == -1 ||
+            (now.tv_sec > start.tv_sec ||
+             (now.tv_sec == start.tv_sec && now.tv_nsec >= start.tv_nsec))) {
+            fprintf(stderr, "Child completion deadline exceeded\n");
+            abort_child = 1;
+            break;
+        }
+        (void)nanosleep(&pause, NULL);
+    }
+    /* Never signal a process group or a PID obtained from a global search. */
+    if (kill(pid, SIGKILL) == -1 && errno != ESRCH)
+        perror("kill owned child");
+    pid_t got;
+    do { got = waitpid(pid, &status, 0); } while (got == -1 && errno == EINTR);
+    if (got != pid) {
+        perror("waitpid after cancellation");
+        return -1;
+    }
+joined:
+    if (WIFSIGNALED(status)) {
+        fprintf(stderr, "Child terminated by signal %d\n", WTERMSIG(status));
+        return 1;
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != EXIT_SUCCESS) {
+        fprintf(stderr, "Child did not exit successfully\n");
+        return 1;
+    }
+    return abort_child ? 1 : 0;
+}
 
-/* Define the message structure */
-struct mbuf {
-    long mtype;
-    char mtext[MAX_MTEXT];
-};
+
+struct message { long type; char text[128]; };
 
 int main(void) {
-    int msqid;
-    pid_t pid;
-    struct mbuf msg;
-
-    /* 1. Create a System V Message Queue
-     * IPC_PRIVATE guarantees a unique key for this queue
-     */
-    msqid = msgget(IPC_PRIVATE, IPC_CREAT | 0600);
-    if (msqid == -1) {
-        perror("msgget failed");
-        exit(EXIT_FAILURE);
+    /* Restore wait ownership if the invoking environment ignored SIGCHLD. */
+    struct sigaction child_action = {0};
+    child_action.sa_handler = SIG_DFL;
+    sigemptyset(&child_action.sa_mask);
+    if (sigaction(SIGCHLD, &child_action, NULL) == -1) {
+        perror("SIGCHLD disposition"); return EXIT_FAILURE;
     }
-    printf("[Main] Created message queue with ID: %d\n", msqid);
-
-    /* 2. Fork a child process */
-    pid = fork();
-    if (pid < 0) {
-        perror("fork failed");
-        exit(EXIT_FAILURE);
+    int failed = 0;
+    /* IPC_PRIVATE is a special constant key; the returned ID identifies a new queue. */
+    int id = msgget(IPC_PRIVATE, IPC_CREAT | 0600);
+    if (id == -1) { perror("msgget"); return EXIT_FAILURE; }
+    struct message msg;
+    for (long type = 10; type <= 20; type += 10) {
+        msg.type = type;
+        snprintf(msg.text, sizeof(msg.text), "Hello from Parent (Type %ld)!", type);
+        int rc;
+        do { rc = msgsnd(id, &msg, strlen(msg.text) + 1, IPC_NOWAIT); }
+        while (rc == -1 && errno == EINTR);
+        if (rc == -1) { perror("msgsnd"); failed = 1; goto cleanup; }
     }
-
-    if (pid > 0) {
-        /* -------------------------------------
-         * Parent process: sends messages
-         * ------------------------------------- */
-        
-        /* Send a message of type 10 */
-        msg.mtype = 10;
-        strncpy(msg.mtext, "Hello from Parent (Type 10)!", MAX_MTEXT);
-        printf("[Parent] Sending message type 10...\n");
-        if (msgsnd(msqid, &msg, strlen(msg.mtext) + 1, 0) == -1) {
-            perror("msgsnd failed");
+    /* Both messages exist before any receive: no missing-producer wait. */
+    pid_t pid = fork();
+    if (pid == -1) { perror("fork"); failed = 1; goto cleanup; }
+    if (pid == 0) {
+        for (long type = 20; type >= 10; type -= 10) {
+            ssize_t n;
+            do { n = msgrcv(id, &msg, sizeof(msg.text), type, IPC_NOWAIT); }
+            while (n == -1 && errno == EINTR);
+            if (n <= 0 || msg.text[n - 1] != '\0') {
+                if (n == -1) perror("msgrcv");
+                else fprintf(stderr, "Invalid message frame\n");
+                return EXIT_FAILURE;
+            }
+            printf("[Child] Type %ld: %s\n", msg.type, msg.text);
         }
-
-        /* Send a message of type 20 */
-        msg.mtype = 20;
-        strncpy(msg.mtext, "Hello from Parent (Type 20)!", MAX_MTEXT);
-        printf("[Parent] Sending message type 20...\n");
-        if (msgsnd(msqid, &msg, strlen(msg.mtext) + 1, 0) == -1) {
-            perror("msgsnd failed");
-        }
-
-        /* Wait for child to finish reading */
-        if (wait(NULL) == -1) {
-            perror("wait failed");
-            exit(EXIT_FAILURE);
-        }
-
-        /* 3. Delete the message queue */
-        printf("[Parent] Deleting message queue...\n");
-        if (msgctl(msqid, IPC_RMID, NULL) == -1) {
-            perror("msgctl IPC_RMID failed");
-            exit(EXIT_FAILURE);
-        }
-    } else {
-        /* -------------------------------------
-         * Child process: receives messages
-         * ------------------------------------- */
-        
-        /* Receive message of type 20 first (demonstrating selective read) */
-        printf("[Child]  Waiting for message of type 20...\n");
-        if (msgrcv(msqid, &msg, MAX_MTEXT, 20, 0) == -1) {
-            perror("msgrcv failed");
-            exit(EXIT_FAILURE);
-        }
-        printf("[Child]  Received: %s\n", msg.mtext);
-
-        /* Receive message of type 10 */
-        printf("[Child]  Waiting for message of type 10...\n");
-        if (msgrcv(msqid, &msg, MAX_MTEXT, 10, 0) == -1) {
-            perror("msgrcv failed");
-            exit(EXIT_FAILURE);
-        }
-        printf("[Child]  Received: %s\n", msg.mtext);
+        return EXIT_SUCCESS; /* Only parent removes the queue. */
     }
-
-    return 0;
+    if (finish_child(pid, 0) != 0) failed = 1;
+cleanup:
+    if (msgctl(id, IPC_RMID, NULL) == -1) { perror("msgctl IPC_RMID"); failed = 1; }
+    return failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }

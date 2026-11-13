@@ -6,7 +6,7 @@ Shared memory allows cooperating processes to establish a common region of memor
 
 ## 1. Core Concepts & Taxonomy
 - **Mechanism**: A region of physical memory pages is mapped into the virtual address spaces of two or more processes.
-- **Performance**: The fastest IPC mechanism available on Linux. System calls are only needed to set up and tear down the mapping; subsequent reads and writes are standard memory dereferences without kernel mediation.
+- **Performance**: Shared memory can avoid intermediate payload copies, but is not universally fastest. Ordinary accesses need no explicit transfer syscall; page faults, allocation, reclaim and synchronization can still involve the kernel. Performance depends on workload and publication protocol.
 - **Responsibility**: Because the kernel provides no implicit mutual exclusion or data-boundary serialization (unlike pipes or message queues), communicating processes **must explicitly synchronize** concurrent access using mutexes, semaphores, or atomic operations.
 
 ---
@@ -35,17 +35,13 @@ MAP_PRIVATE    |  2. Private File-backed         |  4. Private Anonymous
 
 ### 2.1 Shared File-backed Mapping (`MAP_SHARED`)
 - **How it works**: Maps a file on the file system into the process virtual address space.
-- **Behavior**: Modifications by any process are immediately visible to all other processes mapping the same region and are eventually written back to the underlying disk file.
-- **Flushing to Disk**: Programmers can use `msync(void *addr, size_t length, int flags)` with `MS_SYNC` (blocking) or `MS_ASYNC` (asynchronous) to control when modified (dirty) pages are synced to disk.
+- **Behavior**: `MAP_SHARED` permits shared updates to the same mapped region. Cooperating processes still need synchronization/publication ordering; visibility is not durable storage. Dirty file pages are subject to filesystem writeback policy.
+- **Writeback**: `msync()` with `MS_SYNC` requests mapped-file writeback and waits for completion; check 0 versus -1/errno. POSIX describes `MS_ASYNC` as scheduling writeback, but on Linux since 2.6.19 it is effectively a no-op for scheduling because dirty pages are tracked independently. Neither shared visibility nor this call alone proves transaction/power-loss durability; anonymous shared mappings have no ordinary persistent file. See [Module 10 msync](../../10_memory_management/docs/advanced_optimizations.md), [Module 12 durability](../../../03_system_and_io/12_io_model/docs/core_knowledge.md) and [msync(2)](https://man7.org/linux/man-pages/man2/msync.2.html).
 
 ### 2.2 Private File-backed Mapping (`MAP_PRIVATE` & Copy-On-Write)
-- **How it works**: Maps a file into memory for reading.
-- **Copy-On-Write (COW)**:
-  1. Initially, all processes share the same physical pages in read-only mode in their page tables.
-  2. When any process attempts to **write** to a page, the CPU Memory Management Unit (MMU) raises a page fault exception.
-  3. The Linux kernel intercepts the fault, allocates a **new physical page frame**, copies the original content into it, marks the new page writable in that process's page table, and resumes execution.
-  4. Changes are completely private to the writing process and are **never** written back to the disk file.
-- **Primary Use Case**: Loading executable programs (ELF `.text` and initialized data) and shared libraries (`.so`). All running instances of a program share code pages in RAM until individual processes modify private writable data.
+- **Contract**: `MAP_PRIVATE` modifications are private to the writing process and are not written back to the file. Writes require `PROT_WRITE`; a fault does not grant permission to modify a truly read-only mapping.
+- **COW**: Linux can share eligible pages until a write-protection fault requires private writable storage. It may copy or reuse a page depending on mapping/page ownership; later writes to an already private writable page need not copy again. This is not a claim that every write allocates a page.
+- Keep this operational shared/private distinction for IPC. [Module 10 VM/COW mechanics](../../10_memory_management/docs/core_knowledge.md) provides the deeper treatment; [Module 04 fork](../../../01_foundation/04_process/docs/process_creation_execution.md) covers inheritance. Value isolation in an example is not a measurement of physical page sharing/copying.
 
 ### 2.3 Shared Anonymous Mapping (`MAP_SHARED | MAP_ANONYMOUS`)
 - **How it works**: Allocates memory not backed by any file. The `fd` parameter to `mmap()` is passed as `-1` (with `offset = 0`).
@@ -91,7 +87,7 @@ System V Shared Memory uses keys (`key_t`) and integer IPC identifiers (`shmid`)
   - `shmctl()`: Control commands (`IPC_RMID` to mark for deletion, `IPC_STAT`, `SHM_LOCK`).
 - **The True Meaning of `IPC_PRIVATE`**:
   - A common misconception is that `IPC_PRIVATE` allocates "private unshared memory".
-  - In reality, `IPC_PRIVATE` (defined as `(key_t) 0`) instructs `shmget()` to **always create a brand-new shared memory segment** with a unique key guaranteed not to conflict with any existing segment.
+  - In reality, `IPC_PRIVATE` (defined as `(key_t) 0`) instructs `shmget()` to **always create a brand-new shared memory segment** and return its identifier (`shmid`). The key remains the special constant `IPC_PRIVATE`; it is not a newly generated unique lookup key or a privacy guarantee.
   - It is specifically intended for **cooperating related processes** (parent-child). The parent creates the segment using `IPC_PRIVATE`, calls `fork()`, and the child inherits the `shmid` (or attaches to it), sharing the memory segment completely.
 - **Addressing and Relocation**:
   - Since different processes may attach the same shared memory segment at different virtual memory addresses, **storing absolute pointers inside shared memory is unsafe**.
@@ -101,7 +97,7 @@ System V Shared Memory uses keys (`key_t`) and integer IPC identifiers (`shmid`)
 
 ## 5. Synchronization Inside Shared Memory
 
-Because shared memory accesses bypass the OS kernel, processes must coordinate their access to shared structures:
+Because shared bytes provide no implicit publication or mutual exclusion protocol, processes must coordinate access to shared structures:
 
 1. **POSIX Unnamed Semaphores (`sem_t`)**:
    - Resides directly inside the shared memory structure.
@@ -112,3 +108,14 @@ Because shared memory accesses bypass the OS kernel, processes must coordinate t
    - `pthread_mutex_init(&shm->mutex, &attr)`.
 3. **Atomic Operations & Lock-free Rings**:
    - Using C11 atomics (`stdatomic.h`) or GCC built-ins for single-producer single-consumer (SPSC) circular ring buffers.
+
+
+## 6. One-shot publication and creator ownership in the examples
+
+Example 07 exclusively creates unique POSIX shm and semaphore names. It resizes only the object it created, maps it, unlinks its owned names early, and closes the shm descriptor once the mapping keeps the object alive. The child inherits the mapping and semaphore handle. A name collision fails without truncating, opening for reuse or unlinking another object.
+
+Its readiness semaphore starts at **zero**. The parent finishes writing and then posts; only a successful reader wait permits reading. A semaphore initialized to one would provide mutual exclusion but would not establish writer-before-reader readiness. No scheduling delay substitutes for publication. Example 04 similarly checks each writer/reader token operation. Example 08 uses process-shared unnamed semaphores in shared anonymous memory and checks publication/peer failure; its output demonstrates private-write isolation rather than inspecting physical page copies.
+
+Each process releases its own mapping/handles. The creator unwinds successful allocations on setup/fork failure, and the parent reaps its exact child before synchronization-object destruction. A failed cleanup call is reported and makes the example fail; an OS refusal to remove an owned object cannot be repaired by deleting unrelated objects.
+
+Contracts: [shm_open(3)](https://man7.org/linux/man-pages/man3/shm_open.3.html), [sem_wait(3)](https://man7.org/linux/man-pages/man3/sem_wait.3.html).
