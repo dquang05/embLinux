@@ -1,5 +1,17 @@
 # GDB Debug Labs — Crash Analysis & Root-Cause Debugging
 
+
+> **Execution and evidence scope:** Use the fresh disposable workspace and
+> `lab_run` supervisor in [the README](../README.md#disposable-workspace-and-bounds).
+> Compile-only blocks do not authorize executing their deliberate bugs. All old
+> addresses, line numbers, frame numbers, timings and reports below are
+> **illustrative**, not portable predictions or newly captured tool output.
+> Undefined behavior need not crash or emit a particular signal/diagnostic.
+> Instrumentation changes timing. Prefer the four finite sources for practice;
+> historical corruption/recursion/deadlock snippets are opt-in source studies,
+> outside the default build/run sequence. See the [canonical review state](../../../knowledge-index.md); review is not exhaustive verification.
+
+
 > **Target Audience:** Developers and engineers learning GDB for crash analysis and memory debugging.  
 > **Objective:** Master basic GDB navigation, interpret crash signals, inspect stack frames and registers, and isolate root causes across 3 classic crash scenarios.
 
@@ -84,19 +96,19 @@ This laboratory focuses on hands-on live debugging techniques.
 
 ## General Compilation Setup
 
-Every debug session requires compiling with two mandatory compiler flags:
+For these source-stepping labs, recommend `-g -O0`; neither flag is a universal prerequisite for instruction-level debugging:
 
 ```bash
 gcc -g -O0 -o binary_name source_file.c
 #    │   │
-#    │   └── Disable compiler optimizations (-O0) — guarantees 1:1 line mapping
+#    │   └── Disable compiler optimizations (-O0) — simplifies stepping; no exact 1:1 mapping guarantee
 #    └────── Retain DWARF debug symbols (-g) — exposes variable names and types
 ```
 
-Launch GDB with the target binary:
+Human terminal launch (define `lab_gdb` from the README first); prompts are visible. For unattended work use the README `lab_run gdb --batch` commands:
 
 ```bash
-gdb ./binary_name
+lab_gdb --args ./binary_name
 ```
 
 ---
@@ -133,6 +145,7 @@ Device *find_device(int id) {
         return NULL;        // Not found or invalid ID -> return NULL
     }
     Device *d = malloc(sizeof(Device));
+    if (d == NULL) return NULL; // Allocation failure is not the intentional fault
     d->id      = id;
     d->voltage = 3.3f;
     snprintf(d->name, sizeof(d->name), "Device_%02d", id);
@@ -149,7 +162,8 @@ void print_device(Device *d) {
 int main() {
     printf("=== IoT Device Manager ===\n\n");
 
-    Device *d1 = find_device(5);     // Valid ID -> returns valid pointer
+    Device *d1 = find_device(5);     // Valid ID; allocation can still fail
+    if (d1 == NULL) { fputs("Allocation failed\n", stderr); return 1; }
     printf("--- Device 1 ---\n");
     print_device(d1);
     free(d1);
@@ -169,7 +183,7 @@ int main() {
 gcc -g -O0 -o bai1_null_pointer bai1_null_pointer.c
 
 # Direct execution outside GDB — crashes without actionable root-cause info
-./bai1_null_pointer
+lab_run ./bai1_null_pointer
 ```
 
 ```
@@ -192,14 +206,14 @@ The program crashes with `Segmentation fault` without any diagnostics. Answer th
 2. **Which variable is faulty?** → Switch to the crash frame (`frame N`) and `print` variables to uncover anomalous values (e.g., verifying if a pointer equals `0x0`).
 3. **Why did the variable become NULL?** → Place a breakpoint prior to the crash, step line-by-line (`next`/`step`), and observe state transitions to find where the bad value originated.
 
-> **Null Pointer Signature in GDB:** A prominent indicator in GDB is `param = 0x0` within the backtrace. Encountering address `0x0` immediately signals a NULL pointer dereference.
+> **Null Pointer Signature in GDB:** A prominent indicator in GDB is `param = 0x0` within the backtrace. A NULL argument is a clue, not proof of a dereference: inspect the actual faulting instruction and address.
 
 ### Debugging with GDB — Method 1: Direct Execution
 
-> Best for rapid identification of the crashing function and line.
+> Opt-in historical fault study only: use the visible-terminal `lab_gdb` helper, core dumps disabled and its deadline; the safe permanent inspection lab is the default. Unattended agents use README batch commands.
 
 ```bash
-gdb ./bai1_null_pointer
+lab_gdb --args ./bai1_null_pointer
 ```
 
 ```
@@ -254,7 +268,7 @@ Inspect the full call stack with `backtrace`:
 
 | Component | Meaning |
 |-----------|---------|
-| `#0`, `#1`, `#2`... | Stack frame numbering. **`#0` is the crash site**, increasing upwards |
+| `#0`, `#1`, `#2`... | Stack frame numbering. **`#0` is the crash site**, increasing towards callers |
 | Function name + args | Which function was running and the arguments passed |
 | `file.c:N` | File and source line mapping |
 | Read bottom-up | Execution path: `main()` -> `print_device(d=0x0)` -> crash |
@@ -345,6 +359,8 @@ main()
 
 ### Corrective Fix — `bai1_null_pointer_fixed.c`
 
+**Replacement fragment (not standalone):** Copy the complete `bai1_null_pointer.c` above to `bai1_null_pointer_fixed.c` and replace only `print_device` with this function. Keep the checked allocator, type, includes and main.
+
 ```c
 void print_device(Device *d) {
     // FIX: Always validate pointer against NULL before dereferencing
@@ -362,7 +378,7 @@ Recompile and verify clean execution:
 
 ```bash
 gcc -g -O0 -o bai1_null_pointer_fixed bai1_null_pointer_fixed.c
-./bai1_null_pointer_fixed
+lab_run ./bai1_null_pointer_fixed
 ```
 
 ```
@@ -452,8 +468,8 @@ int main() {
 Compile and run natively:
 
 ```bash
-gcc -g -O0 -o bai2_buffer_overflow bai2_buffer_overflow.c
-./bai2_buffer_overflow
+gcc -g -O0 -fstack-protector-strong -o bai2_buffer_overflow bai2_buffer_overflow.c
+lab_run ./bai2_buffer_overflow
 ```
 
 ```
@@ -490,53 +506,40 @@ GDB provides the tooling needed to resolve these questions.
 
 ### Step 1 — Under the Hood: GCC Stack Canary Mechanics
 
-The error message originates from the **GCC Stack Canary** protection mechanism (enabled by default on modern Linux distributions).
+This illustrative error comes from an enabled stack protector. This lab explicitly requests `-fstack-protector-strong`; compiler/distribution defaults vary. Check the actual function, not just a default assumption.
 
-GCC automatically inserts a random canary word into the stack frame of functions containing local arrays, positioned between the local buffers and the saved control registers (saved RBP and return address). Before the function returns, GCC checks whether the canary value remains unaltered. If altered, GCC calls `__stack_chk_fail()`, raising `SIGABRT` to kill the process.
+For functions selected by the protection option, the compiler emits a guard/check. Guard size, location, frame pointer use and layout depend on target/compiler/optimization. A failed check invokes a failure path, commonly ending in SIGABRT on this Linux runtime; this is a mitigation, not a guarantee that earlier corruption was harmless.
 
-```
-High Memory Addresses
-┌─────────────────────────────────────────┐  
-│  Return Address (8 bytes)               │  RBP + 8
-│  (Next instruction address in main)     │
-├─────────────────────────────────────────┤  
-│  Saved RBP (8 bytes)                    │  RBP (pointed to by $rbp)
-│  (Caller's base pointer)                │
-├─────────────────────────────────────────┤  
-│  CANARY (8 bytes)                       │  RBP - 8
-│  (Random value checked prior to ret)    │
-├─────────────────────────────────────────┤  
-│  cmd[15] (1 byte)                       │
-│  cmd[14] (1 byte)                       │
-│  ...                                    │  16 bytes total capacity
-│  cmd[1]  (1 byte)                       │
-│  cmd[0]  (1 byte)                       │
-└─────────────────────────────────────────┘  
-Low Memory Addresses                         RSP ($rsp points here)
-                                             RBP - 24
+The following is a **conceptual order only**, not an ABI layout or offset recipe:
+
+```text
+saved control state / padding / guard / local objects
+(actual ordering, padding, guard size and register use depend on the build)
 ```
 
-**Offset Calculations Relative to RBP (x86_64 ABI):**
+Inspect symbols and the actual instructions instead of guessing offsets:
 
-| Region | Offset from RBP | Virtual Address | Size | GDB Inspection Command |
-|--------|-----------------|-----------------|------|------------------------|
-| Return Address | `+8` | `$rbp + 8` | 8 bytes | `print/x *(long*)($rbp + 8)` |
-| Saved RBP | `0` | `$rbp` | 8 bytes | `print/x *(long*)$rbp` |
-| Stack Canary | `-8` | `$rbp - 8` | 8 bytes | `print/x *(long*)($rbp - 8)` |
-| `cmd[0..15]` | `-24` | `$rbp - 24` | 16 bytes | `print/x *(long*)($rbp - 24)` |
+| Question | GDB / binary inspection |
+|---|---|
+| Where is this buffer? | `print &cmd`, `print sizeof(cmd)` in its active frame |
+| What is the frame state? | `info frame`, `info registers` |
+| Where are guard/copy/check instructions? | `disassemble /m process_command` |
+| Was protection emitted? | Inspect this function with `objdump -d` and imported symbols |
 
-When `strcpy` writes 40 bytes into a 16-byte buffer, the overflow cascades upward in memory, overwriting the canary, saved RBP, and return address. When execution reaches the closing brace `}` of the function, the compiler's inserted integrity check notices that the canary has changed, prints `stack smashing detected`, and invokes `abort()`.
+`strcpy` attempts 41 bytes including NUL in a 16-byte destination: 25 bytes exceed its bounds. Which objects or control state are affected depends on the actual layout; a fault can precede any guard check. An illustrative run may later detect the guard mismatch, but undefined behavior has no required result.
 
-> **Why Canaries Matter:** Without stack canaries, the CPU executes `ret` using a corrupted return address, jumping to invalid addresses (`0x4141414141414141`) or attacker-controlled shellcode. Canaries guarantee early, safe termination.  
-> **Key Timing Detail:** The canary is **NOT** evaluated during the memory write. Evaluation occurs strictly at function epilogue prior to `ret`. That explains why subsequent `printf` and `strcmp` statements ran successfully after `strcpy` had already corrupted the stack.
+> **Why Canaries Matter:** Corrupted control state may redirect execution or cause a fault; neither reaching ret nor a particular target address is guaranteed. Canaries can detect some overwrites; corruption can cause other damage or faults before detection. No safe-termination guarantee follows.
+> **Key Timing Detail:** The canary is **NOT** evaluated during the memory write. The generated guard is normally checked on protected function exit; inspect the compiled control flow. Subsequent statements in an illustrative run may execute, but after undefined behavior neither their success nor a later check is guaranteed.
 
 ---
 
-### Reading Stack Memory via `print/x *(long*)($rbp - offset)`
+### Reading Stack Memory in an Identified Build
 
-Understanding the command syntax:
+The old x86-64-style register expressions below explain syntax only. Do not infer a guard location from them; establish actual locations with symbols/disassembly. A 64-bit pointer does not universally imply an 8-byte long.
 
-```bash
+**Opt-in interactive source-study reference:** Shell launch and GDB prompts are distinct. Define README `lab_gdb` in an owned terminal; keep its single non-forking target restriction and deadline. Prefer the safe permanent lab and unattended README batch commands. Do not execute the invalid copy/recursive exhaustion merely to reproduce illustrative output.
+
+```text
 (gdb) print/x *(long*)($rbp - 8)
 ```
 
@@ -544,38 +547,46 @@ Understanding the command syntax:
 |-----------|---------|
 | `print` | Evaluate and display expression |
 | `/x` | Format output in hexadecimal notation |
-| `(long*)` | Cast address into an 8-byte pointer (`long*` on 64-bit Linux) |
+| `(long*)` | Cast to pointer-to-long; dereferenced size is sizeof(long), ABI-dependent |
 | `$rbp` | Hardware register RBP (Base Pointer for current frame) |
 | `$rbp - 8` | Calculated address 8 bytes below current RBP |
-| `*` | Pointer dereference operator to fetch 8 bytes of raw data |
+| `*` | Pointer dereference operator to fetch sizeof(long) bytes in this expression |
 
 **The Role of Saved RBP:**
-When `process_command()` is called from `main()`:
+For an illustrative conventional x86-64 frame-pointer build (confirm actual instructions), when `process_command()` is called from `main()`:
 1. `main()` has its own RBP pointing to its stack frame.
 2. Function prologue executes `push rbp`: storing `main`'s RBP on stack at `[RBP + 0]`.
 3. `process_command()` establishes its new frame pointer (`mov rbp, rsp`).
 4. At function epilogue, `pop rbp` restores the original RBP to return control cleanly to `main()`.
 
 If an overflow corrupts saved RBP:
-- GDB will display `called by frame at 0x4141414141414151` (unwinding failure).
+- GDB may fail to unwind or display corrupted addresses; no fixed output/address is required.
 - Normal stack restoration becomes impossible.
 
 ---
 
 ### Hands-on GDB Verification — Direct Stack Inspection
 
-Set a breakpoint at line 13 (`strcpy`), bypass the first two benign invocations, and pause before the 3rd invocation:
+Stop at the function symbol before its first executable statement, ignore the two benign calls, and inspect the source/PC before the third copy. Do not step the oversized copy for this safe inspection exercise:
 
-```bash
-gdb ./bai2_buffer_overflow
-(gdb) break bai2_buffer_overflow.c:13
+**Opt-in interactive source-study reference:** Shell launch and GDB prompts are distinct. Define README `lab_gdb` in an owned terminal; keep its single non-forking target restriction and deadline. Prefer the safe permanent lab and unattended README batch commands. Do not execute the invalid copy/recursive exhaustion merely to reproduce illustrative output.
+
+```text
+lab_gdb --args ./bai2_buffer_overflow
+(gdb) break process_command
+(gdb) ignore 1 2
 (gdb) run
-(gdb) continue    <-- Skip Command 1 (STATUS)
-(gdb) continue    <-- Skip Command 2 (REBOOT)
-                  <-- Halts at Command 3, BEFORE strcpy executes
+(gdb) list
+(gdb) x/i $pc
+(gdb) disassemble /m process_command
+(gdb) print sizeof(cmd)
+(gdb) print raw_input
+(gdb) quit
+# Quit before executing the oversized strcpy. Extracted source has strcpy at
+# line 11 and printf at line 13; do not reuse those numbers after editing.
 ```
 
-Inspect stack contents **prior** to `strcpy`:
+The following old snapshots are **illustrative observations from an unspecified x86-64 build**, not instructions locating the guard in your build. For the safe exercise above, use symbols/disassembly and quit before the copy:
 
 ```
 (gdb) print/x *(long*)($rbp - 8)
@@ -598,7 +609,7 @@ Address          Value
 0x7fffffffe970:  0x0000555555557da0   0x2e6848709b1bd200   <-- CANARY located here
 ```
 
-Now execute `next` to run `strcpy` with 40 `'A'` characters (`0x41` in ASCII):
+In an opt-in historical corruption transcript, `next` ran `strcpy` with 40 `'A'` characters (`0x41` in ASCII):
 
 ```
 (gdb) next
@@ -628,7 +639,7 @@ Address          Value
 0x7fffffffe970:  0x4141414141414141   0x4141414141414141   <-- Overflowed | CANARY = 0x4141...
 ```
 
-At the final brace `}`, GCC detects that the canary no longer matches the thread-local master canary, branches to `__stack_chk_fail`, and aborts execution.
+In that illustrative run a guard check detected corruption and invoked failure. This observation does not predict every build or undefined execution.
 
 ---
 
@@ -662,8 +673,10 @@ objdump -d bai2_buffer_overflow | grep -B 2 stack_chk_fail
 
 Run the binary under GDB to capture the abort sequence:
 
-```bash
-gdb ./bai2_buffer_overflow
+**Opt-in interactive source-study reference:** Shell launch and GDB prompts are distinct. Define README `lab_gdb` in an owned terminal; keep its single non-forking target restriction and deadline. Prefer the safe permanent lab and unattended README batch commands. Do not execute the invalid copy/recursive exhaustion merely to reproduce illustrative output.
+
+```text
+lab_gdb --args ./bai2_buffer_overflow
 (gdb) run
 ```
 
@@ -693,9 +706,9 @@ Inspect the call stack via `backtrace`:
 ```
 
 **Rule for Backtraces with Stack Canaries:**
-1. Frames `#0` through `#7` belong to glibc/kernel abort handlers.
-2. The first user frame climbing up from the bottom (`#8 process_command`) identifies the offending function.
-3. The reported line number is typically the closing brace `}` where the epilogue canary check failed.
+1. Locate the failure routine and user frames by their symbols, not fixed frame numbers.
+2. A protected function frame can show where corruption was detected, not necessarily where it began.
+3. Source/unwind information, optimization and corruption affect available frames and locations.
 
 ---
 
@@ -717,7 +730,7 @@ Compare destination capacity versus input length:
 $1 = 16        <-- Destination buffer is 16 bytes
 
 (gdb) print (int)strlen(raw_input)
-$2 = 40        <-- Input is 40 bytes -> Overflows by 40 - 16 = 24 bytes!
+$2 = 40        <-- Input has 40 characters; strcpy copies 41 bytes including NUL -> 41 - 16 = 25 excess bytes!
 ```
 
 ---
@@ -725,6 +738,8 @@ $2 = 40        <-- Input is 40 bytes -> Overflows by 40 - 16 = 24 bytes!
 ### Corrective Fix — `bai2_buffer_overflow_fixed.c`
 
 Replace unbounded `strcpy` with bounded `strncpy` and enforce explicit null termination:
+
+**Replacement fragment (not standalone):** Copy the complete `bai2_buffer_overflow.c` to `bai2_buffer_overflow_fixed.c`. Replace its strcpy with the bounded-copy and warning statements below; keep the original printf/dispatch remainder at the comment, plus includes, MAX_CMD and main.
 
 ```c
 void process_command(const char *raw_input) {
@@ -743,8 +758,8 @@ void process_command(const char *raw_input) {
 ```
 
 ```bash
-gcc -g -O0 -o bai2_buffer_overflow_fixed bai2_buffer_overflow_fixed.c
-./bai2_buffer_overflow_fixed
+gcc -g -O0 -fstack-protector-strong -o bai2_buffer_overflow_fixed bai2_buffer_overflow_fixed.c
+lab_run ./bai2_buffer_overflow_fixed
 ```
 
 ```
@@ -811,7 +826,7 @@ int main() {
 
 ```bash
 gcc -g -O0 -o bai3_stack_overflow bai3_stack_overflow.c
-./bai3_stack_overflow
+lab_run ./bai3_stack_overflow
 ```
 
 ```
@@ -829,14 +844,16 @@ countdown(0)
 Segmentation fault
 ```
 
-The function executes normally from `countdown(5)` down to `countdown(0)`. Once `n == 0`, `if (n > 0)` evaluates to false, falling through to `return countdown(n)`. This allocates new stack frames repeatedly until the stack reaches its resource limit (`RLIMIT_STACK`, typically 8MB on Linux).
+The function executes normally from `countdown(5)` down to `countdown(0)`. Once `n == 0`, `if (n > 0)` evaluates to false, falling through to `return countdown(n)`. A typical unoptimized build can grow frames until its stack limit is reached. Optimization/tail calls and resource settings can change this behavior; never use exhaustion as the primary debugger validation.
 
 ---
 
 ### Debugging with GDB — Method 1: Capturing the Crash
 
-```bash
-gdb ./bai3_stack_overflow
+**Opt-in interactive source-study reference:** Shell launch and GDB prompts are distinct. Define README `lab_gdb` in an owned terminal; keep its single non-forking target restriction and deadline. Prefer the safe permanent lab and unattended README batch commands. Do not execute the invalid copy/recursive exhaustion merely to reproduce illustrative output.
+
+```text
+lab_gdb --args ./bai3_stack_overflow
 (gdb) run
 ```
 
@@ -859,7 +876,7 @@ Inspect the stack trace with `backtrace`:
 ```
 
 > **Signature of Unbounded Recursion:**  
-> All stack frames share the **same function name, identical argument values, and the same source line**.  
+> This example may repeat the same function/arguments. Other unbounded recursion can change arguments, use mutual recursion, or have frames removed by optimization; repetition is evidence to investigate, not a universal signature.
 > Normal recursion displays varying arguments across frames (`n=5`, `n=4`, `n=3`...).
 
 Use `bt 10` to view only the innermost 10 frames cleanly:
@@ -972,7 +989,7 @@ Recompile and test:
 
 ```bash
 gcc -g -O0 -o bai3_stack_overflow_fixed bai3_stack_overflow_fixed.c
-./bai3_stack_overflow_fixed
+lab_run ./bai3_stack_overflow_fixed
 ```
 
 ```
@@ -994,7 +1011,7 @@ Done: 0
 | GDB Symptom | Crash Category | Immediate Action |
 |-------------|----------------|------------------|
 | `SIGSEGV`, valid function name, argument `0x0` / NULL pointer dereference | **NULL Pointer Dereference** | Run `bt` -> `frame N` -> `print <pointer_var>` to trace initialization point. |
-| `SIGABRT` or `SIGSEGV`, corrupted addresses (`0x4141...`), `stack smashing detected` | **Buffer Overflow** | Inspect `#7 __stack_chk_fail`, examine user frame `#8`, compare `sizeof(buf)` vs `strlen(input)`. |
+| `SIGABRT` or `SIGSEGV`, corrupted addresses (`0x4141...`), `stack smashing detected` | **Buffer Overflow** | Find a guard-failure symbol if present, then relevant user frames, compare `sizeof(buf)` vs `strlen(input)`. |
 | `SIGSEGV` during function entry, `backtrace` repeats same function thousands of times | **Stack Overflow (Recursion)** | Use `bt 10` -> `frame N` -> inspect recursive terminating conditions. |
 
 ```
@@ -1008,3 +1025,27 @@ Crash Intercepted by GDB
     │
     └── Switch Context (frame N) + Print    ──►  Isolate Root-Cause Variable
 ```
+
+## Practical inspection, optimization and permissions
+
+The primary safe target is [01_inspection_lab.c](../src/01_inspection_lab.c).
+`inspect_reading` adds a calibration of 7 to the default reading 35. Use the
+README batch commands to break at the symbol, step initialization, inspect
+locals/backtrace and disassemble. Bad input returns 2 without memory corruption.
+The explicit `abort` mode raises SIGABRT for stack practice; supervise it with
+core dumps disabled. GDB's own exit status is distinct from the inferior's signal.
+
+`-g` supplies types/lines; ordinary/dynamic symbols can still identify functions
+without it. `-O0` simplifies these labs but does not promise exact source mapping.
+With `-Og`/`-O2 -g`, variables can be optimized out, operations reordered and
+functions inlined; frame pointers/unwind data and debugger version also matter.
+GDB can inspect optimized code within those limits. Core files require permitted
+kernel routing, limits and storage; never change global core_pattern for this lab.
+Attach only to explicitly owned authorized targets; launch mode still may be
+blocked by ptrace/sandbox policy. Request scoped execution permission rather than
+relaxing Yama or other policies. Ctrl+C normally delivers SIGINT, not SIGTERM.
+
+[Official GDB](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Backtrace.html),
+[GCC debug options](https://gcc.gnu.org/onlinedocs/gcc/Debugging-Options.html),
+[stack protection](https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html),
+[core requirements](https://man7.org/linux/man-pages/man5/core.5.html).

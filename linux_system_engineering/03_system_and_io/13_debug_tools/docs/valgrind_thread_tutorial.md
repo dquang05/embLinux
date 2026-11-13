@@ -1,5 +1,17 @@
 # Valgrind Labs — Thread Concurrency & Synchronization (Helgrind)
 
+
+> **Execution and evidence scope:** Use the fresh disposable workspace and
+> `lab_run` supervisor in [the README](../README.md#disposable-workspace-and-bounds).
+> Compile-only blocks do not authorize executing their deliberate bugs. All old
+> addresses, line numbers, frame numbers, timings and reports below are
+> **illustrative**, not portable predictions or newly captured tool output.
+> Undefined behavior need not crash or emit a particular signal/diagnostic.
+> Instrumentation changes timing. Prefer the four finite sources for practice;
+> historical corruption/recursion/deadlock snippets are opt-in source studies,
+> outside the default build/run sequence. See the [canonical review state](../../../knowledge-index.md); review is not exhaustive verification.
+
+
 > **Target Audience:** Developers familiar with basic `pthread` programming who are new to Helgrind.  
 > **Objective:** Through 2 hands-on labs, master using Helgrind to detect data races and deadlocks in multithreaded C programs.
 
@@ -13,8 +25,8 @@ Helgrind detects:
 
 | Error Category | How Helgrind Detects It |
 | :--- | :--- |
-| **Data Race** | Two or more threads concurrently access the same memory location, at least one access is a write, without holding a common mutex lock. |
-| **Deadlock** | Circular wait condition detected via Lock Order Inversion graph analysis. |
+| **Data Race** | Conflicting accesses in different threads, at least one non-atomic and a write, without appropriate happens-before ordering; a C data race is undefined behavior. |
+| **Deadlock** | Observed inconsistent acquisition order can warn about a potential deadlock; actual circular wait needs thread-state evidence. |
 
 ---
 
@@ -22,14 +34,16 @@ Helgrind detects:
 
 ### Installation
 
+The following package command is a proposal requiring separate user approval and credentials; it is not an automatic lab execution step.
+
 ```bash
 # Ubuntu / Debian (Helgrind is packaged inside valgrind)
 sudo apt-get install valgrind
 
-valgrind --version
+lab_run valgrind --version
 ```
 
-### Compilation Flags — Mandatory `-g` and `-pthread`
+### Compilation Flags — Recommended `-g`, Required Thread Build Configuration
 
 ```bash
 gcc -g -pthread -o my_program my_program.c
@@ -42,7 +56,7 @@ gcc -g -pthread -o my_program my_program.c
 
 ```bash
 # Run Helgrind to detect data races and deadlocks
-valgrind --tool=helgrind ./my_program
+lab_run valgrind --tool=helgrind ./my_program
 ```
 
 ### Reading Helgrind Output
@@ -75,13 +89,23 @@ valgrind --tool=helgrind ./my_program
 
 ### Problem Scenario
 Two concurrent threads increment a shared integer variable `counter` 100,000 times each. Expected total: 200,000.
-However, `counter++` compiles into three separate machine instructions: **read**, **add**, and **write**. Context switches between these steps cause lost updates.
+`counter++` is a non-atomic read-modify-write at source level; its machine instruction sequence varies. The unprotected C data race is undefined behavior, not merely a promise of lost updates.
 
 ### Buggy Code — `buggy/01_data_race.c`
 
 ```c
 #include <stdio.h>
 #include <pthread.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+static void required(int error, const char *operation) {
+    if (error) {
+        fprintf(stderr, "%s: %s\n", operation, strerror(error));
+        _Exit(EXIT_FAILURE); /* Uncertain lock/join ownership: end all workers. */
+    }
+}
 
 int counter = 0;  // Shared global state — UNPROTECTED!
 
@@ -94,13 +118,17 @@ void *increment(void *arg) {
 }
 
 int main(void) {
-    pthread_t t1, t2;
-    pthread_create(&t1, NULL, increment, NULL);
-    pthread_create(&t2, NULL, increment, NULL);
-    pthread_join(t1, NULL);
-    pthread_join(t2, NULL);
-    printf("Result: %d (Expected: 200000)\n", counter);
-    return 0;
+    pthread_t threads[2];
+    void *(*workers[2])(void *) = {increment, increment};
+    size_t created = 0;
+    int failed = 0;
+    for (; created < 2; ++created) {
+        int error = pthread_create(&threads[created], NULL, workers[created], NULL);
+        if (error) { fprintf(stderr, "pthread_create: %s\n", strerror(error)); failed = 1; break; }
+    }
+    for (size_t i = 0; i < created; ++i) required(pthread_join(threads[i], NULL), "join");
+    if (!failed && printf("Result: %d (Expected: 200000)\n", counter) < 0) failed = 1;
+    return failed || fflush(stdout) == EOF;
 }
 ```
 
@@ -109,20 +137,20 @@ int main(void) {
 2. **Identify the Contested Symbol**: Look for `Address ... is inside data symbol "counter"`.
 3. **Analyze Conflicting Threads**: Check `by thread #3` conflicting with `write ... by thread #2`.
 
-> **Note on Data Races:** Helgrind uses the **Happens-Before** algorithm. It does not need the race to actively corrupt data during the run; it detects the *potential* for a race based on lock histories even if the program accidentally printed 200000.
+> **Note on Data Races:** Helgrind uses the **Happens-Before** algorithm. It does not need the race to actively corrupt data during the run; it detects the *potential* for a race based on lock histories even if the program printed 200000. A clean tool run covers only the observed accesses/synchronization, not every schedule or custom primitive.
 
 ### Compilation and Execution
 
 ```bash
 gcc -g -pthread -o 01_data_race 01_data_race.c
-./01_data_race
+lab_run ./01_data_race
 # Output may intermittently print 200000 or a corrupted smaller value
 ```
 
 ### Analyzing with Helgrind
 
 ```bash
-valgrind --tool=helgrind ./01_data_race
+lab_run valgrind --tool=helgrind ./01_data_race
 ```
 
 **Helgrind Report:**
@@ -148,12 +176,22 @@ valgrind --tool=helgrind ./01_data_race
 ==619== ERROR SUMMARY: 2 errors from 2 contexts
 ```
 
-### The Fix — `fixed/01_data_race.c`
+### The Fix — `01_data_race_fixed.c`
 Protect critical sections with a mutual exclusion lock (`pthread_mutex_t`).
 
 ```c
 #include <stdio.h>
 #include <pthread.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+static void required(int error, const char *operation) {
+    if (error) {
+        fprintf(stderr, "%s: %s\n", operation, strerror(error));
+        _Exit(EXIT_FAILURE); /* Uncertain lock/join ownership: end all workers. */
+    }
+}
 
 int counter = 0;
 pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // FIX: Mutex lock
@@ -161,29 +199,33 @@ pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // FIX: Mutex lock
 void *increment(void *arg) {
     (void)arg;
     for (int i = 0; i < 100000; i++) {
-        pthread_mutex_lock(&lock);    // FIX: Acquire lock before access
+        required(pthread_mutex_lock(&lock), "pthread mutex operation");    // FIX: Acquire lock before access
         counter++;
-        pthread_mutex_unlock(&lock);  // FIX: Release lock immediately
+        required(pthread_mutex_unlock(&lock), "pthread mutex operation");  // FIX: Release lock immediately
     }
     return NULL;
 }
 
 int main(void) {
-    pthread_t t1, t2;
-    pthread_create(&t1, NULL, increment, NULL);
-    pthread_create(&t2, NULL, increment, NULL);
-    pthread_join(t1, NULL);
-    pthread_join(t2, NULL);
-    printf("Result: %d (Expected: 200000)\n", counter);
-    pthread_mutex_destroy(&lock);
-    return 0;
+    pthread_t threads[2];
+    void *(*workers[2])(void *) = {increment, increment};
+    size_t created = 0;
+    int failed = 0;
+    for (; created < 2; ++created) {
+        int error = pthread_create(&threads[created], NULL, workers[created], NULL);
+        if (error) { fprintf(stderr, "pthread_create: %s\n", strerror(error)); failed = 1; break; }
+    }
+    for (size_t i = 0; i < created; ++i) required(pthread_join(threads[i], NULL), "join");
+    required(pthread_mutex_destroy(&lock), "destroy");
+    if (!failed && printf("Result: %d (Expected: 200000)\n", counter) < 0) failed = 1;
+    return failed || fflush(stdout) == EOF;
 }
 ```
 
 **Verification:**
 ```bash
 gcc -g -pthread -o 01_data_race_fixed 01_data_race_fixed.c
-valgrind --tool=helgrind ./01_data_race_fixed
+lab_run valgrind --tool=helgrind ./01_data_race_fixed
 # Output: ERROR SUMMARY: 0 errors from 0 contexts
 ```
 
@@ -208,50 +250,66 @@ valgrind --tool=helgrind ./01_data_race_fixed
 #include <pthread.h>
 #include <unistd.h>
 
+#include <stdlib.h>
+#include <string.h>
+
+static void required(int error, const char *operation) {
+    if (error) {
+        fprintf(stderr, "%s: %s\n", operation, strerror(error));
+        _Exit(EXIT_FAILURE); /* Uncertain lock/join ownership: end all workers. */
+    }
+}
+
 pthread_mutex_t lockA = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t lockB = PTHREAD_MUTEX_INITIALIZER;
 
 void *thread1_fn(void *arg) {
     (void)arg;
-    pthread_mutex_lock(&lockA);   // Thread 1: holds lockA
+    required(pthread_mutex_lock(&lockA), "pthread mutex operation");   // Thread 1: holds lockA
     printf("Thread 1: acquired lockA, waiting for lockB...\n");
     sleep(1);
-    pthread_mutex_lock(&lockB);   // Blocks: Thread 2 holds lockB!
+    required(pthread_mutex_lock(&lockB), "pthread mutex operation");   // Blocks: Thread 2 holds lockB!
     printf("Thread 1: acquired both locks\n");
-    pthread_mutex_unlock(&lockB);
-    pthread_mutex_unlock(&lockA);
+    required(pthread_mutex_unlock(&lockB), "pthread mutex operation");
+    required(pthread_mutex_unlock(&lockA), "pthread mutex operation");
     return NULL;
 }
 
 void *thread2_fn(void *arg) {
     (void)arg;
-    pthread_mutex_lock(&lockB);   // Thread 2: holds lockB
+    required(pthread_mutex_lock(&lockB), "pthread mutex operation");   // Thread 2: holds lockB
     printf("Thread 2: acquired lockB, waiting for lockA...\n");
     sleep(1);
-    pthread_mutex_lock(&lockA);   // Blocks: Thread 1 holds lockA!
+    required(pthread_mutex_lock(&lockA), "pthread mutex operation");   // Blocks: Thread 1 holds lockA!
     printf("Thread 2: acquired both locks\n");
-    pthread_mutex_unlock(&lockA);
-    pthread_mutex_unlock(&lockB);
+    required(pthread_mutex_unlock(&lockA), "pthread mutex operation");
+    required(pthread_mutex_unlock(&lockB), "pthread mutex operation");
     return NULL;
 }
 
 int main(void) {
-    pthread_t t1, t2;
-    pthread_create(&t1, NULL, thread1_fn, NULL);
-    pthread_create(&t2, NULL, thread2_fn, NULL);
-    pthread_join(t1, NULL);
-    pthread_join(t2, NULL);
-    printf("Completed!\n");
-    return 0;
+    pthread_t threads[2];
+    void *(*workers[2])(void *) = {thread1_fn, thread2_fn};
+    size_t created = 0;
+    int failed = 0;
+    for (; created < 2; ++created) {
+        int error = pthread_create(&threads[created], NULL, workers[created], NULL);
+        if (error) { fprintf(stderr, "pthread_create: %s\n", strerror(error)); failed = 1; break; }
+    }
+    for (size_t i = 0; i < created; ++i) required(pthread_join(threads[i], NULL), "join");
+    required(pthread_mutex_destroy(&lockA), "destroy A");
+    required(pthread_mutex_destroy(&lockB), "destroy B");
+    if (!failed && puts("Completed!") == EOF) failed = 1;
+    return failed || fflush(stdout) == EOF;
 }
 ```
 
 ### Analyzing with Helgrind
-When running this program, it deadlocks. Sending `SIGTERM` / `Ctrl+C` generates the diagnostic report:
+Depending on scheduling, the intentional program may circularly wait. Do not run it without the README supervisor. Ctrl+C normally generates SIGINT; explicit SIGTERM is a different signal. A report of a held lock at termination alone does not prove deadlock:
 
 ```bash
-valgrind --tool=helgrind ./02_deadlock
-# Wait 3-5 seconds, then terminate with Ctrl+C
+lab_run valgrind --tool=helgrind ./02_deadlock
+# Use lab_run external bounds; do not rely on a person to stop a hung tool.
 ```
 
 **Helgrind Report:**
@@ -283,31 +341,33 @@ Thread #3 (thread2_fn):
   → CIRCULAR DEPENDENCY: Neither thread can proceed!
 ```
 
-### The Fix — `fixed/02_deadlock.c`
+### The Fix — `02_deadlock_fixed.c`
 Enforce identical lock ordering (`lockA` $\rightarrow$ `lockB`) across all worker threads.
+
+**Replacement fragment (not standalone):** Copy complete `02_deadlock.c` above to `02_deadlock_fixed.c`; replace both worker functions below. Keep its required helper, globals, tracked create/join main and post-join destruction.
 
 ```c
 void *thread1_fn(void *arg) {
     (void)arg;
-    pthread_mutex_lock(&lockA);   // Order: A then B
+    required(pthread_mutex_lock(&lockA), "pthread mutex operation");   // Order: A then B
     printf("Thread 1: acquired lockA\n");
     sleep(1);
-    pthread_mutex_lock(&lockB);
+    required(pthread_mutex_lock(&lockB), "pthread mutex operation");
     printf("Thread 1: acquired both locks\n");
-    pthread_mutex_unlock(&lockB);
-    pthread_mutex_unlock(&lockA);
+    required(pthread_mutex_unlock(&lockB), "pthread mutex operation");
+    required(pthread_mutex_unlock(&lockA), "pthread mutex operation");
     return NULL;
 }
 
 void *thread2_fn(void *arg) {
     (void)arg;
-    pthread_mutex_lock(&lockA);   // Order: A then B (CONSISTENT!)
+    required(pthread_mutex_lock(&lockA), "pthread mutex operation");   // Order: A then B (CONSISTENT!)
     printf("Thread 2: acquired lockA\n");
     sleep(1);
-    pthread_mutex_lock(&lockB);
+    required(pthread_mutex_lock(&lockB), "pthread mutex operation");
     printf("Thread 2: acquired both locks\n");
-    pthread_mutex_unlock(&lockB);
-    pthread_mutex_unlock(&lockA);
+    required(pthread_mutex_unlock(&lockB), "pthread mutex operation");
+    required(pthread_mutex_unlock(&lockA), "pthread mutex operation");
     return NULL;
 }
 ```
@@ -315,7 +375,7 @@ void *thread2_fn(void *arg) {
 **Verification:**
 ```bash
 gcc -g -pthread -o 02_deadlock_fixed 02_deadlock_fixed.c
-valgrind --tool=helgrind ./02_deadlock_fixed
+lab_run valgrind --tool=helgrind ./02_deadlock_fixed
 # Output: ERROR SUMMARY: 0 errors from 0 contexts
 ```
 
@@ -326,10 +386,38 @@ valgrind --tool=helgrind ./02_deadlock_fixed
 | Error Type | Symptoms | Helgrind Indication | Root Cause | Remediation |
 | :--- | :--- | :--- | :--- | :--- |
 | **Data Race** | Non-deterministic results, corrupted state | `Possible data race` + `Locks held: none` | Unsynchronized concurrent memory access | Guard all accesses with a shared `pthread_mutex_t` |
-| **Deadlock** | Application freezes indefinitely | `Exiting thread still holds N lock` | Circular lock dependency across threads | Enforce identical lock acquisition ordering across all threads |
+| **Potential ordering problem / actual deadlock** | Order warning or blocked threads | A held-lock-at-exit message alone is not proof; inspect wait dependencies | Actual circular wait requires relevant ownership/wait state | Consistent lock ordering prevents this class of cycle |
 
 ### Golden Rules for Embedded Multithreading
-1. **Single Mutex Ownership**: Every shared mutable variable must be protected by exactly one designated mutex.
+1. **Synchronization / Ownership**: Establish happens-before or exclusive ownership for conflicting accesses. A consistent mutex policy is one approach; atomics and other valid synchronization also exist.
 2. **Global Lock Hierarchy**: Establish and document a strict acquisition order (e.g., Level 1 $\rightarrow$ Level 2) to eliminate deadlocks.
 3. **Minimize Critical Section Scope**: Unlock as soon as data processing is complete; avoid calling blocking functions (`sleep()`, disk I/O, network calls) while holding locks.
 4. **CI Integration**: Run Helgrind as part of automated unit and integration tests to catch synchronization defects before deployment.
+
+## Finite practical diagnostic
+
+[04_thread_lab.c](../src/04_thread_lab.c) defaults to a checked two-worker mutex
+counter. A separate `order` mode takes A/B then B/A **in one thread**, so Helgrind
+can warn about observed order without any concurrent circular wait. All pthread
+errors are direct error numbers. Creation tracks only initialized handles;
+created workers are joined before inspecting shared state/destroying locks. A
+failed lock/unlock/join uses explicit whole-process failure, avoiding guesses
+about unresolved ownership or completion. This is a teaching failure policy,
+not a reusable cooperative shutdown framework.
+
+```bash
+lab_run ./build/04_thread_lab sync
+lab_run valgrind --tool=helgrind --error-exitcode=97 ./build/04_thread_lab sync
+lab_run valgrind --tool=helgrind --error-exitcode=97 ./build/04_thread_lab order
+```
+
+The last tool command is expected to report a lock-order warning/exit97 while
+the target returns0. It is not evidence of an actual deadlock. Helgrind's graph
+uses observed acquisitions; a first actual deadlock can block before sufficient
+order edges exist. Inspect owned thread backtraces and wait/ownership relationships
+where debugging is permitted. Neither matching counts nor clean instrumentation
+proves race freedom across all schedules; custom synchronization may need tool
+annotations. Read-only/atomic/ownership-transfer designs need not share a mutex.
+
+[Helgrind manual](https://valgrind.org/docs/manual/hg-manual.html),
+[pthread errors](https://man7.org/linux/man-pages/man7/pthreads.7.html).

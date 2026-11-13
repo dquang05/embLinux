@@ -1,5 +1,17 @@
 # Valgrind Labs — Memory Debugging with Memcheck
 
+
+> **Execution and evidence scope:** Use the fresh disposable workspace and
+> `lab_run` supervisor in [the README](../README.md#disposable-workspace-and-bounds).
+> Compile-only blocks do not authorize executing their deliberate bugs. All old
+> addresses, line numbers, frame numbers, timings and reports below are
+> **illustrative**, not portable predictions or newly captured tool output.
+> Undefined behavior need not crash or emit a particular signal/diagnostic.
+> Instrumentation changes timing. Prefer the four finite sources for practice;
+> historical corruption/recursion/deadlock snippets are opt-in source studies,
+> outside the default build/run sequence. See the [canonical review state](../../../knowledge-index.md); review is not exhaustive verification.
+
+
 > **Target Audience:** Developers familiar with basic `malloc`/`free` dynamic memory allocation who are new to Valgrind.  
 > **Objective:** Through 4 hands-on labs, learn how to use Valgrind Memcheck to pinpoint and fix common C memory bugs.
 
@@ -7,7 +19,7 @@
 
 ## What is Valgrind?
 
-**Valgrind** (specifically its default tool, **Memcheck**) executes your binary inside a synthetic CPU environment, tracking every memory read, write, allocation, and deallocation. It pinpoints errors with exact source file names and line numbers. The program runs normally, albeit with a 10x–50x performance slowdown.
+**Valgrind** (specifically its default tool, **Memcheck**) executes your binary inside a synthetic CPU environment, tracking every memory read, write, allocation, and deallocation. It pinpoints errors with exact source file names and line numbers. Instrumentation changes execution and adds workload/platform-dependent time and memory overhead.
 
 ---
 
@@ -15,31 +27,33 @@
 
 ### Installation
 
+The following package command is a proposal requiring separate user approval and credentials; it is not an automatic lab execution step.
+
 ```bash
 # Ubuntu / Debian
 sudo apt-get install valgrind
 
 # Verify installation
-valgrind --version
+lab_run valgrind --version
 ```
 
-### Compilation — Always Include `-g`
+### Compilation — Recommend `-g` for Source Diagnostics
 
 ```bash
 gcc -g -o my_program my_program.c
 #    │
 #    └── Preserves DWARF debug symbols — allows Valgrind to display function names and line numbers
-#        Without -g: Valgrind displays only raw hexadecimal addresses, making debugging difficult
+#        Without full debug information, function symbols may remain but source lines/types can be unavailable
 ```
 
 ### Execution Commands
 
 ```bash
 # Basic run
-valgrind ./my_program
+lab_run valgrind ./my_program
 
 # Comprehensive run — recommended for all labs
-valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes ./my_program
+lab_run valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes ./my_program
 ```
 
 ### Key Command-Line Flags
@@ -109,14 +123,14 @@ int main(void) {
 
 ```bash
 gcc -g -o 01_heap_leak 01_heap_leak.c
-./01_heap_leak
+lab_run ./01_heap_leak
 # Output looks completely normal to the naked eye
 ```
 
 ### Running Valgrind
 
 ```bash
-valgrind --leak-check=full --show-leak-kinds=all ./01_heap_leak
+lab_run valgrind --leak-check=full --show-leak-kinds=all ./01_heap_leak
 ```
 
 **Valgrind Report:**
@@ -162,7 +176,9 @@ Program terminated.
 | `possibly lost` | An interior pointer still points into the block, but no pointer addresses the start. |
 | `still reachable` | Valid pointers to the block still exist at exit, but `free()` was never called (common for global variables). |
 
-### The Fix — `fixed/01_heap_leak.c`
+### The Fix — `01_heap_leak_fixed.c`
+
+**Replacement fragment (not standalone):** Copy complete `01_heap_leak.c` above to `01_heap_leak_fixed.c`; replace only create_string. Keep includes and main.
 
 ```c
 void create_string(void) {
@@ -177,7 +193,7 @@ void create_string(void) {
 **Verification:**
 ```bash
 gcc -g -o 01_heap_leak_fixed 01_heap_leak_fixed.c
-valgrind --leak-check=full ./01_heap_leak_fixed
+lab_run valgrind --leak-check=full ./01_heap_leak_fixed
 # Output: All heap blocks were freed -- no leaks are possible
 # Output: ERROR SUMMARY: 0 errors from 0 contexts
 ```
@@ -223,7 +239,7 @@ int main(void) {
 
 ```bash
 gcc -g -o 02_invalid_rw 02_invalid_rw.c
-valgrind --leak-check=full ./02_invalid_rw
+lab_run valgrind --leak-check=full ./02_invalid_rw
 ```
 
 **Valgrind Report:**
@@ -247,8 +263,10 @@ arr[5] = 999
 ==1042== ERROR SUMMARY: 2 errors from 2 contexts
 ```
 
-### The Fix — `fixed/02_invalid_rw.c`
+### The Fix — `02_invalid_rw_fixed.c`
 Constrain iterations and indices strictly within `0 .. 4`.
+
+**Replacement fragment (not standalone):** Copy complete `02_invalid_rw.c` to `02_invalid_rw_fixed.c`. Replace the original fill loop AND both arr[5] write/read statements with this loop. Keep allocation checking, free(arr) and main return.
 
 ```c
 for (int i = 0; i < 5; i++) {  // FIX: Access only valid indices 0 to 4
@@ -260,7 +278,7 @@ for (int i = 0; i < 5; i++) {  // FIX: Access only valid indices 0 to 4
 **Verification:**
 ```bash
 gcc -g -o 02_invalid_rw_fixed 02_invalid_rw_fixed.c
-valgrind --leak-check=full ./02_invalid_rw_fixed
+lab_run valgrind --leak-check=full ./02_invalid_rw_fixed
 # Output: ERROR SUMMARY: 0 errors from 0 contexts
 ```
 
@@ -274,7 +292,7 @@ valgrind --leak-check=full ./02_invalid_rw_fixed
 - Learn the defensive pattern of setting pointers to `NULL` immediately after `free()`.
 
 ### Problem Scenario
-After calling `free(p)`, the block is returned to the heap allocator. The pointer variable `p` still holds the old address (a **dangling pointer**). Reading or writing through `p` corrupts the allocator's free list metadata.
+After calling `free(p)`, the block is returned to the heap allocator. The pointer variable `p` still holds the old address (a **dangling pointer**). Reading/writing through the dangling pointer is undefined behavior; a read does not itself modify metadata, while a write may corrupt reused data or allocator state.
 
 ### Buggy Code — `buggy/03_use_after_free.c`
 
@@ -303,7 +321,7 @@ int main(void) {
 
 ```bash
 gcc -g -o 03_use_after_free 03_use_after_free.c
-valgrind --leak-check=full ./03_use_after_free
+lab_run valgrind --leak-check=full ./03_use_after_free
 ```
 
 **Valgrind Report:**
@@ -328,7 +346,9 @@ valgrind --leak-check=full ./03_use_after_free
 ==1045== ERROR SUMMARY: 2 errors from 2 contexts
 ```
 
-### The Fix — `fixed/03_use_after_free.c`
+### The Fix — `03_use_after_free_fixed.c`
+
+**Replacement fragment (not standalone):** Copy complete `03_use_after_free.c` to `03_use_after_free_fixed.c`. Replace from its first free(p) through the dangling read/write with this block; keep allocation, initialized use and main return.
 
 ```c
 free(p);
@@ -351,7 +371,7 @@ if (p != NULL) {
 - Reiterate that `free(NULL)` is well-defined and completely safe in standard C.
 
 ### Problem Scenario
-`free()` is mistakenly executed twice on the same pointer. The second deallocation corrupts the allocator's free-chunk bins.
+`free()` is mistakenly executed twice on the same pointer. The second free is undefined behavior; a runtime may diagnose/abort, or other effects may occur.
 
 ### Buggy Code — `buggy/04_double_free.c`
 
@@ -380,7 +400,7 @@ int main(void) {
 
 ```bash
 gcc -g -o 04_double_free 04_double_free.c
-valgrind --leak-check=full ./04_double_free
+lab_run valgrind --leak-check=full ./04_double_free
 ```
 
 **Valgrind Report:**
@@ -400,7 +420,9 @@ valgrind --leak-check=full ./04_double_free
 ==1051== ERROR SUMMARY: 1 errors from 1 contexts
 ```
 
-### The Fix — `fixed/04_double_free.c`
+### The Fix — `04_double_free_fixed.c`
+
+**Replacement fragment (not standalone):** Copy complete `04_double_free.c` to `04_double_free_fixed.c`. Replace from the first free(p) through the second-free printf with this block; retain allocation, initial value output and main return.
 
 ```c
 free(p);
@@ -420,7 +442,7 @@ printf("free(NULL) executed safely.\n");
 | **Invalid R/W** | `Invalid read/write of size N` | Out-of-bounds array access | Validate buffer boundaries and array indices |
 | **Use After Free**| `inside a block ... free'd` | Accessing dangling pointer | Assign `p = NULL` immediately following `free()` |
 | **Double Free** | `Invalid free() / delete` | Freeing the same pointer twice | Assign `p = NULL` after first `free()` |
-| **Uninitialized** | `Conditional jump ... uninitialised`| Branching on uninitialized variable | Zero-initialize variables or use `calloc()` |
+| **Uninitialized** | `Conditional jump ... uninitialised`| Branching on uninitialized variable | Initialize before use according to semantics; calloc only when zero is valid |
 
 ### Recommended Valgrind Workflow
 ```bash
@@ -428,10 +450,26 @@ printf("free(NULL) executed safely.\n");
 gcc -g -o my_program my_program.c
 
 # 2. Run with comprehensive diagnostics
-valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes ./my_program
+lab_run valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes ./my_program
 
 # 3. Analyze output top-down:
 #    a. Fix runtime memory violations (Invalid read/write, Use-after-free) first.
 #    b. Fix leaks listed in LEAK SUMMARY (definitely lost).
 #    c. Verify ERROR SUMMARY reaches 0 errors.
 ```
+
+## Practical source, diagnostics and ownership
+
+Use [03_memory_lab.c](../src/03_memory_lab.c) for the complete bounded clean/leak
+workflows. `lab_run valgrind --leak-check=full --show-leak-kinds=all
+--error-exitcode=97 ./build/03_memory_lab leak` is an expected diagnostic result:
+the target normally returns0 while Memcheck reports the four deliberately lost
+256-byte blocks and returns97. Clean mode should report no owned leak. Check
+tool/runtime failures separately. Memcheck is a dynamic diagnostic of executed
+paths, not proof of all memory safety; custom allocators and stack/intra-object
+bounds have blind spots. Nulling a pointer prevents only later use through that
+variable; aliases still require lifetime ownership. `free(NULL)` is a no-op, not
+a general cure for double free across aliases. Retained allocations may be
+intentional; inspect ownership, not only an aggregate category.
+
+[Memcheck manual](https://valgrind.org/docs/manual/mc-manual.html).

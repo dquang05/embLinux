@@ -1,5 +1,17 @@
 # Heaptrack Labs — Heap Memory Profiling & Analysis
 
+
+> **Execution and evidence scope:** Use the fresh disposable workspace and
+> `lab_run` supervisor in [the README](../README.md#disposable-workspace-and-bounds).
+> Compile-only blocks do not authorize executing their deliberate bugs. All old
+> addresses, line numbers, frame numbers, timings and reports below are
+> **illustrative**, not portable predictions or newly captured tool output.
+> Undefined behavior need not crash or emit a particular signal/diagnostic.
+> Instrumentation changes timing. Prefer the four finite sources for practice;
+> historical corruption/recursion/deadlock snippets are opt-in source studies,
+> outside the default build/run sequence. See the [canonical review state](../../../knowledge-index.md); review is not exhaustive verification.
+
+
 > **Target Audience:** Developers familiar with basic `malloc`/`free` dynamic memory allocation who are new to Heaptrack.  
 > **Objective:** Through 2 hands-on labs, master using Heaptrack (both CLI and GUI) to diagnose memory leaks and eliminate dangerous peak memory consumption spikes.
 
@@ -7,51 +19,58 @@
 
 ## What is Heaptrack?
 
-**Heaptrack** is a fast heap memory profiler for Linux applications. It intercepts every `malloc`, `realloc`, and `free` invocation, producing detailed reports that pinpoint:
+**Heaptrack** is a fast heap memory profiler for Linux applications. It records intercepted allocation/free events and available stacks (custom/static allocators may need additional support), producing detailed reports that pinpoint:
 
 | Problem Domain | How Heaptrack Detects It |
 | :--- | :--- |
 | **Memory Leaks** | Tracks allocations that are never reclaimed by a matching `free()`. |
-| **Peak Memory Consumption** | Identifies the exact instant and call stack responsible for the highest RAM usage spike. |
+| **Peak Memory Consumption** | Identifies the exact instant and call stack responsible for the highest tracked live allocation peak (not total resident RAM). |
 | **Allocation Churn / Hotspots** | Uncovers functions that excessively allocate and deallocate temporary buffers, wasting CPU cycles. |
 
 ### Quick Comparison: Valgrind Memcheck vs. Heaptrack
 
 | Metric / Capability | Valgrind Memcheck | Heaptrack |
 | :--- | :--- | :--- |
-| **Leak Detection** | Comprehensive (exact bytes and addresses) | Comprehensive (call stacks and metrics) |
-| **Runtime Slowdown** | **10x – 50x** (heavy binary translation) | **~1.2x – 3x** (lightweight `LD_PRELOAD`) |
-| **RAM Overhead** | Massive (often runs out of memory on SBCs) | Negligible (suitable for embedded targets) |
-| **Memory Over Time Timeline** | ❌ (only snapshots at exit) | ✅ (detailed time-series chart) |
-| **Graphical Interface (GUI)** | ❌ (CLI text only) | ✅ (`heaptrack_gui` with interactive charts) |
+| **Purpose** | Invalid access/initialization/free and leak diagnostics | Allocation/free histories, live peaks and churn |
+| **Runtime / memory overhead** | Workload, tool and platform dependent | Workload, stack unwinding, recording and platform dependent |
+| **Memory timeline** | Memcheck has other goals; Valgrind Massif measures heap histories | Allocation histories and timelines |
+| **Interfaces** | CLI and integrations; Massif has separate visualization tools | CLI and GUI, depending on installation |
+
+Neither tool is comprehensive proof of leak freedom or production suitability.
+Recording/analysis can consume significant CPU, memory and disk. Measure costs
+for your environment; no universal slowdown multiplier or negligible RAM claim.
 
 ---
+
+Before any analysis command below, use the exact filename printed by the preceding recording and assign it to `profile`; repeat that assignment after each recording. The extension and output format are version-dependent.
 
 ## Environment Setup
 
 ### Installation
+
+The following package command is a proposal requiring separate user approval and credentials; it is not an automatic lab execution step.
 
 ```bash
 # Ubuntu / Debian
 sudo apt-get install heaptrack heaptrack-gui
 
 # Verify installation
-heaptrack --version
+lab_run heaptrack --version
 ```
 
-### Compilation — Always Include `-g -O0`
+### Compilation — Recommended Lab Debug Settings
 
 ```bash
 gcc -g -O0 -o my_program my_program.c
 #    │   │
-#    │   └── Disables compiler optimizations — ensures call stacks match actual source lines
+#    │   └── Disables compiler optimizations — simplifies interpretation, without an exact source-mapping guarantee
 #    └────── Preserves DWARF debug symbols — allows Heaptrack to resolve function names and line numbers
 ```
 
 > [!TIP]
-> **Use Absolute Paths:** Always supply the absolute binary path when invoking Heaptrack so the GUI can automatically locate source files for inline viewing:
+> **Use Absolute Paths:** An absolute executable path can aid binary discovery, but source lookup still needs matching debug information and valid source paths:
 > ```bash
-> heaptrack $(pwd)/my_program
+> lab_run heaptrack "$PWD/my_program"
 > ```
 
 ---
@@ -67,31 +86,31 @@ gcc -g -O0 -o my_program my_program.c
 Function `process()` executes 20 rounds of data processing. Each round allocates a 256-byte scratch buffer. When an simulated error occurs (`round % 5 == 0`), the function returns early and **forgets to call `free(buf)`**, leaking 256 bytes per error event.
 
 ### Buggy Code — `bai1_memleak.c`
-
 ```c
 #include <stdio.h>
 #include <stdlib.h>
 
 #define NUM_ROUNDS 20
 
-void process(int round) {
+int process(int round) {
     char *buf = malloc(256);  // Allocate scratch buffer
-    if (!buf) return;
+    if (!buf) return 1;
 
     if (round % 5 == 0) {
         printf("  round %2d: error -> skipping\n", round);
         // BUG: Early return without calling free(buf)!
-        return;
+        return 0;
     }
 
     printf("  round %2d: completed successfully\n", round);
     free(buf);
+    return 0;
 }
 
 int main(void) {
     printf("=== Start ===\n");
     for (int r = 1; r <= NUM_ROUNDS; r++) {
-        process(r);
+        if (process(r) != 0) return 1;
     }
     printf("=== Completed ===\n");
     return 0;
@@ -99,15 +118,15 @@ int main(void) {
 ```
 
 ### Debugging Strategy
-1. **Detect the Leak**: Inspect the `PEAK MEMORY CONSUMERS` and `MOST TEMPORARY ALLOCATIONS` sections in the CLI report.
-2. **Calculate Leaked Allocations**: If `total allocations = 20` but `temporary allocations = 16`, exactly $20 - 16 = 4$ allocations were leaked.
+1. **Detect the Leak**: Inspect the actual leaked/live-at-end metrics and allocation call stacks. A peak alone does not establish a leak.
+2. **Distinguish Temporary Allocations**: Heaptrack counts allocations immediately followed by their deallocation. This is a churn/lifetime metric, not a count of every eventual free. Never subtract it from total allocations to calculate leaks.
 3. **Trace the Bug in Code**: Inspect the early `return` condition preceding `free()`.
 
 ### Compilation and Execution
 
 ```bash
 gcc -g -O0 -o bai1_memleak bai1_memleak.c
-./bai1_memleak
+lab_run ./bai1_memleak
 ```
 
 **Terminal Output:**
@@ -127,8 +146,8 @@ gcc -g -O0 -o bai1_memleak bai1_memleak.c
 ### Analyzing with Heaptrack CLI (`heaptrack_print`)
 
 ```bash
-heaptrack $(pwd)/bai1_memleak
-heaptrack_print heaptrack.bai1_memleak.*.zst
+lab_run heaptrack $(pwd)/bai1_memleak
+lab_run heaptrack_print "$profile"
 ```
 
 **Heaptrack CLI Report (Excerpts):**
@@ -148,7 +167,8 @@ process
   at /path/to/bai1_memleak.c:7
 
 MOST TEMPORARY ALLOCATIONS
-16 temporary allocations of 20 allocations in total (80.00%) from   <- 16/20 freed
+<observed temporary count> of 20 allocations from this call site
+# Temporary is not eventual-free count. The source intentionally loses 4 blocks.
 process
   at /path/to/bai1_memleak.c:7
 ```
@@ -158,40 +178,42 @@ process
 | Section | Output Value | Interpretation |
 | :--- | :--- | :--- |
 | `MOST CALLS` | `20 calls at bai1_memleak.c:7` | Line 7 (`malloc(256)`) was called 20 times. |
-| `MOST TEMPORARY` | `16 temporary allocations of 20 (80.00%)` | 16 calls were freed. **Leaked instances = 20 - 16 = 4**. |
-| `PEAK CONSUMERS`| `1.02K peak memory over 4 calls` | At peak / exit, 4 blocks ($4 \times 256\text{ bytes} \approx 1\text{ KB}$) were never freed. |
+| `MOST TEMPORARY` | Observed immediate-allocation/free count | Churn metric; not eventual frees or a leak formula. |
+| `PEAK CONSUMERS` | Observed peak live allocation bytes | Peak and exit are different times; use leaked metrics to diagnose end-of-run ownership. |
 
 ### Analyzing with Heaptrack GUI
 
 ```bash
-heaptrack_gui heaptrack.bai1_memleak.*.zst
+lab_run heaptrack_gui "$profile"
 ```
 - **"Summary" Tab**: Total leaked: 1.00 KB across 4 leaked allocations.
-- **"Memory Usage over Time" Tab**: Healthy rounds show allocation rising and immediately dropping back to zero. Error rounds (5, 10, 15, 20) produce non-receding stair steps on the graph.
+- **"Memory Usage over Time" Tab**: Healthy rounds rise and fall back to the current live-allocation baseline; earlier leaks can keep that baseline nonzero. Error rounds (5, 10, 15, 20) produce non-receding stair steps on the graph.
 - **"Allocations" Tab $\rightarrow$ "Leaked"**: Points directly to `process` with 1.00 KB un-freed.
 
 ### The Fix — `bai1_memleak_fixed.c`
+
+**Replacement fragment (not standalone):** Copy complete `bai1_memleak.c` to `bai1_memleak_fixed.c`; replace only the round%5 error branch with this block. Keep the checked int-returning process and main.
 
 ```c
 if (round % 5 == 0) {
     printf("  round %2d: error -> skipping\n", round);
     free(buf);  // FIX: Free buffer before returning
-    return;
+    return 0;
 }
 ```
 
 **Verification:**
 ```bash
 gcc -g -O0 -o bai1_memleak_fixed bai1_memleak_fixed.c
-heaptrack $(pwd)/bai1_memleak_fixed
-heaptrack_print heaptrack.bai1_memleak_fixed.*.zst | head -n 40
+lab_run heaptrack $(pwd)/bai1_memleak_fixed
+lab_run heaptrack_print "$profile"
 ```
 ```text
 MOST TEMPORARY ALLOCATIONS
-20 temporary allocations of 20 allocations in total (100.00%) from
+<observed temporary allocation count> from
 process
   at /path/to/bai1_memleak_fixed.c:7
-# Result: 20/20 allocations freed (100.00%) -- ZERO LEAKS!
+# Check actual leaked bytes/allocations at exit, not a temporary percentage.
 ```
 
 ---
@@ -205,20 +227,18 @@ process
 - Refactor batch processing into streaming pipelines to drastically reduce RAM requirements.
 
 ### Problem Scenario: The Out-Of-Memory (OOM) Killer Threat
-On memory-constrained Embedded Linux devices (e.g., 64MB–256MB RAM) or Docker containers with strict memory limits, memory exhaustion triggers the kernel's **OOM Killer**.
+On memory-constrained Embedded Linux devices (e.g., 64MB–256MB RAM) or Docker containers with strict memory limits, pressure can cause reclaim, allocation failure or OOM handling in the relevant memory domain; it does not universally select a particular victim.
 
-```
-System Available RAM drops below threshold
-                   ↓
-Linux Kernel triggers OOM Killer (oom-killer.c)
-                   ↓
-Selects victim process with highest badness score (highest RAM consumption)
-                   ↓
-Sends uncatchable SIGKILL (Process terminated immediately with exit code 137)
+```text
+Allocation pressure -> reclaim, allocation failure and/or OOM handling may occur
+Victim selection depends on allowed memory domain and badness adjustments
+An OOM victim may receive SIGKILL; highest RSS alone does not select it
+waitpid: WIFSIGNALED(status), WTERMSIG(status) == SIGKILL
+Shells often encode this as 128+9 = 137; 137 alone does not prove OOM
 ```
 
 ### Buggy Code — Batch Allocation — `bai2_peakmem.c`
-This application processes 10 data chunks of 1 MB each. It allocates all 10 chunks into RAM simultaneously, processes them, and then frees them.
+This application processes 10 data chunks of 1 MB each. It keeps ten1MiB requests live simultaneously, touches just one byte per chunk, processes them, then frees them. Requested bytes are not measured physical RAM.
 
 ```c
 #include <stdio.h>
@@ -231,13 +251,17 @@ void process_chunk(char *data, int idx) {
     printf("  processing chunk %d: byte[0] = %d\n", idx, (int)data[0]);
 }
 
-// BUG: Allocates all chunks concurrently -> Peak Memory = 10 MB!
-void load_all_then_process(void) {
-    char *chunks[NUM_CHUNKS];
+// BUG: Allocates all chunks concurrently -> peak live requested allocation = 10 MiB, not necessarily RSS!
+int load_all_then_process(void) {
+    char *chunks[NUM_CHUNKS] = {NULL};
 
     // Allocate all buffers up front
     for (int i = 0; i < NUM_CHUNKS; i++) {
         chunks[i] = malloc(CHUNK_SIZE);
+        if (chunks[i] == NULL) {
+            for (int j = 0; j < i; ++j) free(chunks[j]);
+            return 1;
+        }
         chunks[i][0] = (char)(i + 1);
     }
 
@@ -246,15 +270,16 @@ void load_all_then_process(void) {
         process_chunk(chunks[i], i);
     }
 
-    // Free all buffers at the very end — ZERO leaks, but peak reached 10 MB!
+    // Free all buffers at the very end — ZERO leaks, but requested live heap peak reached 10 MiB, not measured resident memory!
     for (int i = 0; i < NUM_CHUNKS; i++) {
         free(chunks[i]);
     }
+    return 0;
 }
 
 int main(void) {
     printf("=== Start ===\n");
-    load_all_then_process();
+    if (load_all_then_process() != 0) { fputs("Allocation failed\n", stderr); return 1; }
     printf("=== Completed ===\n");
     return 0;
 }
@@ -265,8 +290,8 @@ Valgrind reports 0 leaks because all memory is eventually freed. However, Heaptr
 
 ```bash
 gcc -g -O0 -o bai2_peakmem bai2_peakmem.c
-heaptrack $(pwd)/bai2_peakmem
-heaptrack_print heaptrack.bai2_peakmem.*.zst | head -n 40
+lab_run heaptrack $(pwd)/bai2_peakmem
+lab_run heaptrack_print "$profile"
 ```
 
 **Heaptrack Report:**
@@ -277,25 +302,28 @@ load_all_then_process
   at /path/to/bai2_peakmem.c:16
 
 MOST TEMPORARY ALLOCATIONS
-10 temporary allocations of 10 allocations in total (100.00%) from
+<observed temporary count, not the number of eventual frees> from
 load_all_then_process
   at /path/to/bai2_peakmem.c:16
 ```
 
 ### The Fix — Streaming / Chunk-by-Chunk Processing
 
+**Replacement fragment (not standalone):** Copy complete `bai2_peakmem.c` to `bai2_peakmem_fixed.c`; replace load_all_then_process with process_one_by_one below, and replace the main call with if (process_one_by_one() != 0) { fputs("Allocation failed\n", stderr); return 1; }. Keep includes, constants and process_chunk.
+
 ```c
 // FIX: Allocate -> Process -> Free each chunk sequentially
-void process_one_by_one(void) {
+int process_one_by_one(void) {
     for (int i = 0; i < NUM_CHUNKS; i++) {
         char *chunk = malloc(CHUNK_SIZE);
-        if (!chunk) return;
+        if (!chunk) return 1;
         chunk[0] = (char)(i + 1);
 
         process_chunk(chunk, i);
 
         free(chunk);  // FIX: Free immediately after processing!
     }
+    return 0;
 }
 ```
 
@@ -303,8 +331,8 @@ void process_one_by_one(void) {
 
 ```bash
 gcc -g -O0 -o bai2_peakmem_fixed bai2_peakmem_fixed.c
-heaptrack $(pwd)/bai2_peakmem_fixed
-heaptrack_print heaptrack.bai2_peakmem_fixed.*.zst | head -n 40
+lab_run heaptrack $(pwd)/bai2_peakmem_fixed
+lab_run heaptrack_print "$profile"
 ```
 
 ```text
@@ -318,7 +346,7 @@ process_one_by_one
 | :--- | :--- | :--- | :--- |
 | **Total Allocations** | 10 | 10 | Unchanged |
 | **Leaked Bytes** | 0 B | 0 B | Clean in both |
-| **Peak Heap RAM** | **10.00 MB** ❌ | **1.00 MB** ✅ | **10x RAM reduction!** |
+| **Peak requested live chunk bytes** | 10 MiB | 1 MiB | 10x reduction for these owned chunk requests, not necessarily process RSS |
 
 ---
 
@@ -337,7 +365,7 @@ record_telemetry_event
 *Use this section to detect allocation churn and excessive temporary allocations.*
 
 ### 2. `PEAK MEMORY CONSUMERS`
-Sorted in descending order; the topmost entry identifies the code path holding the maximum heap bytes during the run:
+In the observed Heaptrack1.5.0 analyzer, these costs are call-site contributions at the **whole-record/global heap maximum**, not necessarily each site's independent high-water mark. A site may have allocated/freed earlier and show zero here; inspect the allocation timeline/event history for its own peak:
 ```text
 PEAK MEMORY CONSUMERS
 10.49M peak memory consumed over 10 calls from
@@ -347,14 +375,14 @@ load_all_then_process
 *Use this section to locate OOM Killer risks.*
 
 ### 3. `MOST TEMPORARY ALLOCATIONS`
-Reports the percentage of allocations that were subsequently deallocated:
+Reports allocations immediately followed by their deallocation; delayed frees are not all temporary:
 ```text
 MOST TEMPORARY ALLOCATIONS
 16 temporary allocations of 20 allocations in total (80.00%) from
 process_sensor_data
   at /src/sensor.c:12
 ```
-*Formula: $\text{Leaked Allocations} = \text{Total Allocations} - \text{Temporary Allocations}$.*
+*No leak formula follows from this count. Use actual leaked/live-at-end bytes and allocation records; a deferred-free batch can be leak-free without 100% temporary allocations.*
 
 ---
 
@@ -362,8 +390,8 @@ process_sensor_data
 
 | Diagnostic Metric in Heaptrack | Root Cause | Engineering Solution |
 | :--- | :--- | :--- |
-| `Temporary < 100%`, stair-step graph | Memory leak in error or exit branches | Ensure `free()` is invoked along all code paths. |
-| `100% temporary`, but `Peak >> expected` | Batch loading or buffering entire files | Stream data in small chunks (e.g., 4KB–64KB). |
+| Nonzero leaked/live-at-end allocations | May be lost ownership or deliberately retained data; inspect lifetime | Release owned allocations on all required paths. Temporary <100% alone is not evidence of a leak. |
+| High observed live allocation peak | Deferred freeing/batching or retained state | Consider bounded streaming; compare allocation bytes and RSS separately. |
 | High allocation count, small sizes | Excessive allocation churn | Use memory pools, object caches, or stack buffers. |
 
 ### Standard Profiling Workflow
@@ -372,11 +400,49 @@ process_sensor_data
 gcc -g -O0 -o my_app my_app.c
 
 # 2. Record allocation profile with Heaptrack
-heaptrack $(pwd)/my_app
+lab_run heaptrack $(pwd)/my_app
 
 # 3. Analyze textual report via CLI
-heaptrack_print heaptrack.my_app.*.zst | head -n 60
+lab_run heaptrack_print "$profile"
 
 # 4. Optional: Inspect interactive visual timeline via GUI
-heaptrack_gui heaptrack.my_app.*.zst
+lab_run heaptrack_gui "$profile"
 ```
+
+## Reproducible finite source and metric boundaries
+
+[03_memory_lab.c](../src/03_memory_lab.c) provides clean (four 256-byte blocks,
+all freed), leak (1024 owned bytes intentionally lost), churn (16 immediate
+256-byte allocate/free pairs), and peak (eight live 4096-byte blocks, then free).
+All allocations are checked; partial setup unwinds. Default execution is clean.
+These owned-request figures exclude libc/tool allocations and allocator overhead.
+Live allocated bytes, maximum live bytes, virtual address space, RSS and
+process/cgroup accounting are different. Page touching and allocator policy
+matter; the old batch snippet touches just one byte per chunk, so its ten MiB
+requests do not establish ten MiB of resident memory. No OOM experiment is needed.
+
+Run `lab_run heaptrack ./build/03_memory_lab clean`, then leak/churn/peak as
+separate recordings. After **each** run, read the exact filename printed by that
+installed version and set `profile` to that owned path before analysis:
+
+```bash
+# Set profile to the actual path printed by the preceding recording (not a glob).
+lab_run heaptrack_print "$profile"
+```
+
+Do not infer a compressed extension or merge multiple matching runs; .gz/.zst,
+options and report layout vary by build/version. `head` can hide the leaked
+summary. Check full bounded analysis output, actual leaked allocations/bytes,
+temporary count and peak, and attribute libc allocations separately. Profiles
+are allocation evidence, not invalid-access checking or an OOM/durability proof.
+If Heaptrack is absent, request package approval; Memcheck/Massif provide useful
+independent evidence but do not dynamically verify Heaptrack-specific metrics.
+
+[Heaptrack metric definitions](https://github.com/KDE/heaptrack),
+[Massif](https://valgrind.org/docs/manual/ms-manual.html),
+[OOM selection](https://man7.org/linux/man-pages/man5/proc_pid_oom_score_adj.5.html),
+[wait status](https://man7.org/linux/man-pages/man2/waitpid.2.html).
+
+### Observed Heaptrack 1.5.0 evidence boundary
+
+[Prompt25 evidence](../../../../.agents/reports/prompt25-final-handoff.md) distinguishes recorder temporary counts0/0/16/0 from analyzer1/0/16/1 for clean/leak/churn/peak. These observed version-specific counts are not all-eventual-frees. Application-owned outcomes remain: clean frees four256-byte blocks; leak loses exactly1024 bytes; churn performs16 immediate allocate/free pairs; peak holds32768 owned bytes then frees them. Whole-record totals include runtime/library allocations. Requested live heap, per-site contribution at global peak, independent site peak and RSS are different metrics. Profiling does not prove physical residency, OOM behavior or uninstrumented production performance.

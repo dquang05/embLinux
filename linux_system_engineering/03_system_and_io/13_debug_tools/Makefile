@@ -1,30 +1,18 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -Werror -g -I./include
+CFLAGS ?= -std=c17 -Wall -Wextra -Werror -g -O0
+SOURCES := $(wildcard src/*.c)
+LABS := $(patsubst src/%.c,build/%,$(SOURCES))
 
-SRC_DIR = src
-OBJ_DIR = build
-SOURCES = $(wildcard $(SRC_DIR)/*.c)
-OBJECTS = $(SOURCES:$(SRC_DIR)/%.c=$(OBJ_DIR)/%.o)
-TARGET = $(OBJ_DIR)/demo_app
+all: $(LABS)
 
-# Do not build if no source files exist
-ifeq ($(strip $(SOURCES)),)
-all:
-	@echo "No source files found in $(SRC_DIR). Nothing to build."
-else
-all: dir $(TARGET)
-endif
+build:
+	@mkdir -p $@
 
-dir:
-	@mkdir -p $(OBJ_DIR)
-
-$(TARGET): $(OBJECTS)
-	$(CC) $(CFLAGS) $^ -o $@
-
-$(OBJ_DIR)/%.o: $(SRC_DIR)/%.c
-	$(CC) $(CFLAGS) -c $< -o $@
+build/04_thread_lab: override CFLAGS += -pthread
+build/%: src/%.c | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
 
 clean:
-	rm -rf $(OBJ_DIR)
+	rm -rf -- ./build
 
-.PHONY: all clean dir
+.PHONY: all clean
