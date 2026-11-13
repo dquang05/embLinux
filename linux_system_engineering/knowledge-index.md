@@ -22,7 +22,7 @@ Status: `not-reviewed` means no documented technical review is known; `reviewed`
 
 ## Task-oriented routes
 
-Only [linux-process-control](../.agents/skills/linux-process-control/SKILL.md) and [linux-concurrency](../.agents/skills/linux-concurrency/SKILL.md) are installed repository skills. The I/O, IPC/networking and debugging owner names above are discovery hints, not installed capabilities. Use this table directly for tasks outside those skills; one skill per module is unnecessary. Read selected contracts and source assumptions, then verify them for the target project/platform. Review-state entries above remain canonical.
+[linux-process-control](../.agents/skills/linux-process-control/SKILL.md), [linux-concurrency](../.agents/skills/linux-concurrency/SKILL.md), [linux-ipc-networking](../.agents/skills/linux-ipc-networking/SKILL.md) and [linux-debugging](../.agents/skills/linux-debugging/SKILL.md) are installed repository skills. IPC/networking guides communication-mechanism and peer-protocol decisions; debugging guides bounded diagnostic investigation and evidence interpretation. The linux-system-io owner hints remain uninstalled candidates. Repository installation and pilot validation do not establish automatic activation behavior. Use this table directly for tasks outside those skills; one skill per module is unnecessary. Read selected contracts and source assumptions, then verify them for the target project/platform. Review-state entries above remain canonical.
 
 | Task | Canonical explanation | Representative source | Preconditions / scope |
 | --- | --- | --- | --- |
