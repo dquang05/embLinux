@@ -461,5 +461,5 @@ The units below describe API representation, not accuracy or wakeup guarantees.
 ## Related modules and authoritative contracts
 
 - [Module 07 signal masks and safe acceptance](../../../02_advanced_ipc/07_signal/docs/concepts.md).
-- [Module 12 readiness and multiplexing](../../12_io_model/docs/core_knowledge.md) is later-depth navigation; consult the [canonical review state](../../../knowledge-index.md). Review is not exhaustive certification.
+- [Module 12 readiness and multiplexing](../../12_io_model/docs/core_knowledge.md) is later-depth navigation; consult the [review history and limitations](../../../review-status.md). Review is not exhaustive certification.
 - Linux man-pages: [clocks](https://man7.org/linux/man-pages/man2/clock_gettime.2.html), [absolute sleep](https://man7.org/linux/man-pages/man2/clock_nanosleep.2.html), [pselect](https://man7.org/linux/man-pages/man2/select.2.html), [signal acceptance](https://man7.org/linux/man-pages/man2/sigwaitinfo.2.html), [POSIX timer creation](https://man7.org/linux/man-pages/man2/timer_create.2.html), [overruns](https://man7.org/linux/man-pages/man2/timer_getoverrun.2.html), [timer deletion](https://man7.org/linux/man-pages/man2/timer_delete.2.html), [timerfd](https://man7.org/linux/man-pages/man2/timerfd_create.2.html), [time64 namespace](https://man7.org/linux/man-pages/man7/feature_test_macros.7.html).

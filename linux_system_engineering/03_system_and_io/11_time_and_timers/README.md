@@ -117,6 +117,6 @@ timers may overrun with at most one pending signal per timer. The notes discuss
 CPU clocks, sleep and thread notification APIs beyond the four demonstrations;
 no dedicated program is required for every API.
 
-See the [canonical review state](../../knowledge-index.md); review is not exhaustive verification.
+See the [review history and limitations](../../review-status.md); review is not exhaustive verification.
 Compilation and selected runs do not establish exhaustive correctness or
 cross-architecture/libc/kernel guarantees.

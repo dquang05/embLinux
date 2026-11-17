@@ -19,7 +19,7 @@
 The existing intentional faulty snippets remain for source/diagnostic study.
 They are separate from the safe default build and the practical sequence below.
 Older addresses, frame/line numbers and sample reports are **illustrative** unless
-an identified captured run is explicitly cited. See the [canonical review state](../../knowledge-index.md); review is not exhaustive verification.
+an identified captured run is explicitly cited. See the [review history and limitations](../../review-status.md); review is not exhaustive verification.
 
 ## Four independent practical labs
 

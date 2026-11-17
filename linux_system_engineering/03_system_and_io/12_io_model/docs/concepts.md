@@ -50,4 +50,4 @@ Essential principles required for system programming, file operations, and netwo
 and [Module 11 clocks/deadlines](../../11_time_and_timers/docs/concepts.md)
 provide related foundations; their learning objectives remain in those modules.
 The four existing programs are finite applications of readiness/progress rules,
-not implementations of every documented advanced technique. See the [canonical review state](../../../knowledge-index.md); review is not exhaustive verification.
+not implementations of every documented advanced technique. See the [review history and limitations](../../../review-status.md); review is not exhaustive verification.

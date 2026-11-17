@@ -9,7 +9,7 @@
 > Undefined behavior need not crash or emit a particular signal/diagnostic.
 > Instrumentation changes timing. Prefer the four finite sources for practice;
 > historical corruption/recursion/deadlock snippets are opt-in source studies,
-> outside the default build/run sequence. See the [canonical review state](../../../knowledge-index.md); review is not exhaustive verification.
+> outside the default build/run sequence. See the [review history and limitations](../../../review-status.md); review is not exhaustive verification.
 
 
 > **Target Audience:** Developers and engineers learning GDB for crash analysis and memory debugging.  

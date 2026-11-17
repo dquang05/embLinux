@@ -12,10 +12,10 @@ build/
 
 # IDE specific files
 .vscode/
-.DS_Store
+.DS_Stores
 
-# Text file
-Concurrency.txt
-OS.txt
-Syntax.txt
-linux_system_engineering/rules
+#reports
+.agents/reportss
+
+# Local agent context (root only)
+/docs/

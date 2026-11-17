@@ -5,7 +5,6 @@
 
 ## References
 - [Detailed module documentation](docs/) and [source examples](src/).
-- [Knowledge index and task routes](../../knowledge-index.md).
 
 ## Usage Instructions
 - Read the [theory and API contracts](docs/).

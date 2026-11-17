@@ -105,5 +105,5 @@ unsupported filesystem/alignment; never run the earlier public-path example.
 Documentation-only hardware, storage, AIO and worker discussions do not require
 new permanent demonstrations. Curriculum sections have not been relocated.
 
-See the [canonical review state](../../knowledge-index.md); review is not exhaustive verification.
+See the [review history and limitations](../../review-status.md); review is not exhaustive verification.
 compilation and selected tests do not prove exhaustive correctness or portability.

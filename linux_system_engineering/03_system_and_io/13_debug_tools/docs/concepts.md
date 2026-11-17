@@ -9,7 +9,7 @@
 > Undefined behavior need not crash or emit a particular signal/diagnostic.
 > Instrumentation changes timing. Prefer the four finite sources for practice;
 > historical corruption/recursion/deadlock snippets are opt-in source studies,
-> outside the default build/run sequence. See the [canonical review state](../../../knowledge-index.md); review is not exhaustive verification.
+> outside the default build/run sequence. See the [review history and limitations](../../../review-status.md); review is not exhaustive verification.
 
 
 ## Reading Limits & References
@@ -129,4 +129,4 @@ or complete process/cgroup memory. Heaptrack temporary means immediately freed,
 not every eventually freed allocation; diagnose leaks from leaked/live-at-end
 metrics. SIGKILL does not by itself prove OOM, and shell137 is not a normal
 waitpid exit code. Tool availability and ptrace restrictions must be checked
-without changing global security settings. See the [canonical review state](../../../knowledge-index.md); review is not exhaustive verification.
+without changing global security settings. See the [review history and limitations](../../../review-status.md); review is not exhaustive verification.
