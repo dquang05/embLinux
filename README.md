@@ -24,7 +24,9 @@ Each skill contains a `SKILL.md` entry point. Focused references are bundled whe
 | [linux-process-control](.agents/skills/linux-process-control/SKILL.md) | Process creation, exec, reaping, daemon/service lifecycle, and shutdown |
 | [linux-concurrency](.agents/skills/linux-concurrency/SKILL.md) | Thread lifetime, shared-state ownership, synchronization, and cancellation |
 | [linux-ipc-networking](.agents/skills/linux-ipc-networking/SKILL.md) | Peer protocols, framing, IPC selection, publication, backpressure, and cleanup |
-| [linux-system-io](.agents/skills/linux-system-io/SKILL.md) | Descriptor/stdio I/O, readiness loops, I/O deadlines, and timerfd integration |
+| [linux-system-io](.agents/skills/linux-system-io/SKILL.md) | Descriptor/stdio I/O, readiness loops, deadlines/timerfd, and storage synchronization |
+| [linux-filesystem](.agents/skills/linux-filesystem/SKILL.md) | Path/object selection, namespace operations, links, permissions/ACLs/xattrs, and inotify state tracking |
+| [linux-memory-management](.agents/skills/linux-memory-management/SKILL.md) | Allocation ownership, mapping/COW, page protections, memory locking, residency, and advice |
 | [linux-debugging](.agents/skills/linux-debugging/SKILL.md) | Bounded diagnostic investigations and interpretation of tool evidence |
 | [personal-c-conventions](.agents/skills/personal-c-conventions/SKILL.md) | Naming, file introductions, Doxygen contracts, warning-clean builds, and a brief risk review |
 

@@ -1,6 +1,6 @@
 ---
 name: linux-system-io
-description: Implement, review, or repair Linux user-space descriptor I/O, stdio/fd ownership, select/poll/epoll loops, I/O deadlines and timerfd integration; not peer protocol design, pure memory mapping, kernel drivers, or general thread synchronization.
+description: Implement, review, or repair Linux user-space descriptor I/O, stdio/fd ownership, select/poll/epoll loops, I/O deadlines and timerfd integration; not filesystem namespace/metadata/watch semantics, peer protocol design, pure memory mapping, kernel drivers, or general thread synchronization.
 ---
 
 # Linux system I/O
@@ -23,5 +23,7 @@ Report changed behavior, actual checks, ownership/deadline assumptions and mater
 Resolve references from the actual skill directory, including through symlinks. This bundle does not require a learning repository or knowledge index.
 
 Use linux-ipc-networking when the principal deliverable is peer framing, message exchange, shared-memory publication or transport choice. Add this skill only for actual I/O-loop concerns. Ordinary fork/exec/reaping belongs to linux-process-control; shared-state synchronization belongs to linux-concurrency; runtime evidence collection belongs to linux-debugging, when available. Do not require another skill for a simple single-domain task.
+
+Use linux-filesystem, when available, for pathname/object selection, namespace operations, permissions/metadata and inotify state tracking. Select by the requested contract: merely opening a file or reading a notification fd does not require both skills. File/directory storage synchronization remains here; namespace replacement semantics belong there.
 
 Pure mmap/COW/protection/allocator work, filesystem permissions/path security, kernel/MMIO/DMA, io_uring implementation and general performance tuning are outside this skill's current coverage. Do not infer those capabilities from incidental mentions in a learning chapter.
