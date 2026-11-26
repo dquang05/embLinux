@@ -19,3 +19,5 @@ build/
 
 # Local agent context (root only)
 /docs/
+evaluations
+.agents/skills/c-cpp-code-navigation/scripts

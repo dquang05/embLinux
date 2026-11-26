@@ -63,14 +63,11 @@ Place information where it belongs:
 
 Do not append a permanent RISK REVIEW block to every source file. Keep handoff notes brief and specific; do not invent risks to fill a section or claim that no risks exist. Respect the user's requested output format, including code-only requests; do not hardcode a competing report template.
 
-## Build conventions
+## Personal build policy
 
-- Reuse the existing build system. Add a Makefile or CMake configuration only when the task needs one; do not introduce both or switch systems merely to apply this profile.
-- Require successful compilation/linking with zero warnings in the project's own code under its supported toolchain. For GCC/Clang C targets, use `-Wall -Wextra -Werror` as the baseline. Add `-Wpedantic` when compatible with the selected dialect and required extensions; use equivalent supported options for other compilers. Follow the project's C standard rather than hardcoding C99/C11.
-- Fix relevant diagnostics instead of hiding them with `-w`, blanket suppression or disabling warnings-as-errors. Any necessary narrow exception must have a concrete reason and scope; keep project warning policy separate from third-party/generated code and library consumers.
-- For a new Makefile, provide `all` and `clean`, mark non-file targets `.PHONY`, track header dependencies and keep cleanup limited to owned build output. Use `CPPFLAGS`, `CFLAGS`, `LDFLAGS` and `LDLIBS` for their intended roles, and allow toolchain selection through `CC`.
-- For CMake, apply warning options to owned targets with `target_compile_options(... PRIVATE ...)`, guarded for the compiler/language as needed. Keep includes, definitions, language requirements and link dependencies in their appropriate target commands. Avoid global warning flags that leak into unrelated targets.
-- Inspect actual compiler commands when needed to confirm flags take effect, then run the relevant build targets. A successful configure step or an unchanged no-op build is not evidence that changed code compiled without diagnostics. Report the configuration and actual outcome; warning-clean compilation does not establish runtime correctness.
+- Require successful compilation/linking with zero warnings in owned code under the supported toolchain. For GCC/Clang C targets, use `-Wall -Wextra -Werror` as the baseline; add `-Wpedantic` when compatible with the selected dialect/extensions. Use supported equivalents elsewhere and preserve the project's language standard.
+- Fix relevant diagnostics instead of hiding them with blanket suppression or disabling warnings-as-errors. Keep any justified narrow exception explicit; do not impose this personal policy on third-party/generated code or library consumers.
+- Reuse the project's build system. For substantial Make/CMake configuration work, use c-cpp-build when available; it owns build mechanics, while this profile supplies the personal warning policy. A small style/documentation change does not require loading that skill or introducing a new build system.
 
 ## Validation
 
